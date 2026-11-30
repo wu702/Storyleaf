@@ -1,8 +1,8 @@
-# 安装叙笺 0.5 发布候选 3
+# 安装叙笺 1.0
 
-电脑使用 `Storyleaf-0.5.0-rc.3-desktop.zip`，Android 手机使用 `Storyleaf-0.5.0-rc.3-android.zip`。两份 ZIP 的扩展内容一致。先比对随附的 `SHA256.txt`，再解压得到 `Storyleaf/`。目录内应直接有 `manifest.json`、`index.js`、`style.css` 和 `src/`。
+电脑使用 `Storyleaf-1.0.0-desktop.zip`，Android 手机使用 `Storyleaf-1.0.0-android.zip`。两份 ZIP 的扩展内容一致。先比对随附的 `SHA256.txt`，再解压得到 `Storyleaf/`。目录内应直接有 `manifest.json`、`index.js`、`style.css` 和 `src/`。
 
-Windows 可用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Storyleaf-0.5.0-rc.3-desktop.zip` 核对。升级前，使用宿主导出或备份将要试用的聊天及其元数据，再把旧的 `Storyleaf/` 整个备份到扩展加载路径以外。同一宿主保留一个加载位置。
+Windows 可用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Storyleaf-1.0.0-desktop.zip` 核对。升级前，使用宿主导出或备份将要试用的聊天及其元数据，再把旧的 `Storyleaf/` 整个备份到扩展加载路径以外。同一宿主保留一个加载位置。
 
 ## 电脑
 
@@ -11,7 +11,7 @@ Windows 可用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Storyleaf-0.5.0-rc
 | SillyTavern 1.18.0 | 在宿主数据目录的 `data/<用户>/extensions/` 下放入 `Storyleaf/`。默认用户为 `default-user`。原版的全局扩展位置是 `public/scripts/extensions/third-party/`。 |
 | TauriTavern 2.5.0 Windows 便携版 | 在当前便携数据目录的 `data/default-user/extensions/` 下放入 `Storyleaf/`。 |
 
-重新载入宿主，打开扩展管理，确认「叙笺 · Storyleaf 0.5 发布候选 3」已启用，技术版本为 `0.5.0-rc.3`。在叙笺管理的普通单聊里，输入框上方会出现「叙笺」入口。[SillyTavern 扩展说明](https://docs.sillytavern.app/for-contributors/writing-extensions/)
+重新载入宿主，打开扩展管理，确认「叙笺 · Storyleaf 1.0」已启用，技术版本为 `1.0.0`。在叙笺管理的普通单聊里，输入框上方会出现「叙笺」入口。[SillyTavern 扩展说明](https://docs.sillytavern.app/for-contributors/writing-extensions/)
 
 ## Android 手机
 
@@ -23,7 +23,7 @@ Windows 可用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Storyleaf-0.5.0-rc
 
 用能够写入该应用数据目录的文件管理方式复制。已连通 ADB 时，可先用 `adb devices` 和 `adb shell ls` 核对目标，再复制已经解压的 `Storyleaf/` 目录。完成后彻底退出及重开应用，在扩展管理和普通单聊确认版本与入口。
 
-本次 GitHub 预发布提供 RC3 安装包。可在虚构单聊试用，回退时使用实际安装前备份的扩展。
+GitHub 正式版 1.0 提供 Android 和桌面安装包。可在虚构单聊试用，回退时使用实际安装前备份的扩展。
 
 ## 手机大字号
 
@@ -31,4 +31,4 @@ Windows 可用 `Get-FileHash -Algorithm SHA256 -LiteralPath .\Storyleaf-0.5.0-rc
 
 ## 恢复旧版
 
-关闭宿主，从加载目录移出测试版的扩展文件夹，将升级前备份的 `Storyleaf/` 放回，重启并检查版本。如需还原升级前的记事状态，一并恢复当时导出的聊天和元数据。旧版可能无法完整解释新版新增的原则、经历与判断。恢复旧聊天会回到备份时点，先另存想保留的新对话。
+关闭宿主，从加载目录移出当前版本的扩展文件夹，将升级前备份的 `Storyleaf/` 放回，重启并检查版本。如需还原升级前的记事状态，一并恢复当时导出的聊天和元数据。旧版可能无法完整解释新版新增的原则、经历与判断。恢复旧聊天会回到备份时点，先另存想保留的新对话。

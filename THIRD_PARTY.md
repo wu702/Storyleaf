@@ -13,4 +13,4 @@
 
 ## 叙笺原创部分
 
-归档基线使用 `Storyleaf contributors` 署名。发布前由权利方确认叙笺原创部分的公开分发授权及是否采用仓库许可证。上表的 Pathweaver MIT 条款适用于该项上游材料。[GitHub 仓库许可说明](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository)
+叙笺原创部分使用 `Storyleaf contributors` 署名。本次发布未为原创部分指定开源许可证。上表的 Pathweaver MIT 条款适用于该项上游材料。[GitHub 仓库许可说明](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository)

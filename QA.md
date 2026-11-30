@@ -5,7 +5,7 @@
 ```powershell
 node --test
 python qa/package.py ./dist --deliver
-Get-FileHash -Algorithm SHA256 -LiteralPath ./dist/Storyleaf-0.5.0-rc.3-desktop.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath ./dist/Storyleaf-1.0.0-desktop.zip
 ```
 
 测试版 0.2 的新回归覆盖玩家和角色人称、明确标记的心声、旧记录可见性、无据设施、离场者和整批补写。宿主的 --director 核对最终请求中的执笔者和指定正文提示，--release 核对连续插入后草稿前缀仍在，--layout 核对五种视口和字号。本轮实际执行范围见交付目录的《验收与发布判断》。
