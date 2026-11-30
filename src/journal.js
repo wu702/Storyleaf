@@ -1,0 +1,120 @@
+import {readerText} from './author.js';
+import {line} from './scene.js';
+
+export const profileKinds=new Set(['喜好','厌恶','禁忌','习惯','性格','原则','经历','职责','能力','意图','姿态','衣着','健康']);
+export const relationshipKinds=new Set(['关系','态度']);
+export const dimensions=new Set(['信任','好感','亲密','戒备','边界','托付']);
+export const chartViews=new Set(['总览','人物档案','人物关系','摘要']);
+const personalKinds=new Set(['喜好','厌恶','禁忌','习惯','性格','原则']);
+const outcomeKinds=new Set(['行动','地点','在场','时间','物品','健康','关系','态度','约定']);
+const positionKinds=new Set(['行动','地点','在场','时间','物品','健康','职责','意图']);
+const evidenceNames={明示:'明确表达或叙述',累积:'累积变化',行为:'单次行为'};
+
+export function personalJudgment(note) {
+    return personalKinds.has(note.kind) || relationshipKinds.has(note.kind);
+}
+
+export function judgmentSlot(note) {
+    if (!note.matter) return null;
+    return JSON.stringify([note.kind,note.subject,note.target,note.dimension,note.matter,note.condition]);
+}
+
+export function sceneQuery(text) {
+    return text.replace(/值夜|守夜|夜班|值晚班/gu,word=>word+' 值夜 守夜 夜班 值晚班 ')
+        .replace(/交班|换班|交接/gu,word=>word+' 交班 换班 交接 ')
+        .replace(/喝茶|苦茶|饮茶/gu,word=>word+' 喝茶 苦茶 饮茶 ');
+}
+
+export function sceneTerms(text) {
+    return new Set((sceneQuery(text).toLowerCase().match(/[\p{Script=Han}]+|[\p{L}\p{N}]+/gu)||[])
+        .flatMap(word=>/\p{Script=Han}/u.test(word)?Array.from(word.slice(1),(_,i)=>word.slice(i,i+2)):[word]));
+}
+
+// Chinese verb-object topics can be separated or reversed in a question
+// (e.g. 拆信 / 这封信由谁来拆). Only short, explicit matter labels qualify.
+export function mentionsMatter(matter,text) {
+    if (!matter) return false;
+    if (text.includes(matter)) return true;
+    if (!/^[\p{Script=Han}]{2,5}$/u.test(matter)) return false;
+    const chars=[...new Set([...matter].filter(ch=>!'的了在是有我你他她这那着和与对上下人事时'.includes(ch)))];
+    if (chars.length<2) return false;
+    return text.split(/[。！？!?\n]/u).some(clause=>{
+        const positions=chars.map(ch=>clause.indexOf(ch));
+        return positions.every(p=>p>=0) && Math.max(...positions)-Math.min(...positions)<=24;
+    });
+}
+export function scopedJudgment(note) {
+    return (personalJudgment(note) && !!note.matter) || ['喜好','厌恶','禁忌','抉择'].includes(note.kind);
+}
+
+export function journalRelevance(note,query) {
+    if (!scopedJudgment(note)) return null;
+    const named=sceneTerms([note.subject,note.target].join(' '));
+    const cues=sceneTerms(query);
+    const terms=sceneTerms([note.matter,note.condition,note.value].filter(Boolean).join(' '));
+    let score=0;
+    for (const word of terms) if (cues.has(word) && !named.has(word) && !/^(?:这次|可以|不能|仍然|已经|只在|觉得|喜欢|愿意|没有|知道|现在|自己)$/u.test(word)) score++;
+    return score+(mentionsMatter(note.matter,query)?2:0);
+}
+
+export function evidenceDescription(note) {
+    if (note.basis==='明示' && note.speaker===note.subject) return '本人表明';
+    if (evidenceNames[note.basis]) return evidenceNames[note.basis];
+    if (note.mode==='event') return '当楼记录';
+    return '';
+}
+
+export function belongsToProfile(note,subject) {
+    return (profileKinds.has(note.kind) && note.subject===subject) ||
+        (note.kind==='行动' && note.subject===subject && note.mode==='event') ||
+        (note.kind==='物品' && (note.target===subject || ['由'+subject+'持有','由'+subject+'保管','现由'+subject+'持有','现由'+subject+'保管'].includes(note.value)));
+}
+
+export function cardProfile(fields) {
+    const sections=[['description','角色描述'],['personality','角色性格']];
+    return sections.flatMap(([key,label])=>{
+        const text=String(readerText(fields?.[key])||'').trim();
+        return text?[{key,label,text}]:[];
+    });
+}
+
+export function journalGroups(view,notes,{subject,target,viewer,player,cardOwner,fields,older=false}) {
+    const sections=[];
+    function add(title,items) {if (items.length) sections.push({title,items});}
+    if (view==='总览') {
+        const active=notes.filter(n=>n.current && n.mode==='state');
+        add('所在与在场',active.filter(n=>['地点','在场','时间'].includes(n.kind)));
+        add('人物近况',active.filter(n=>['意图','姿态','健康','衣着','喜好','厌恶','禁忌'].includes(n.kind) && n.subject===viewer));
+        add('关系变化',active.filter(n=>relationshipKinds.has(n.kind) && (n.subject===viewer || n.target===viewer)));
+        add('未完的事',active.filter(n=>['约定','抉择'].includes(n.kind)));
+        add('最近发生',notes.filter(n=>n.mode==='event' && outcomeKinds.has(n.kind) && n.knowledge!=='猜测').slice(0,5));
+    } else if (view==='人物档案') {
+        if (!older && viewer===subject && subject===cardOwner) add('角色卡初始设定',cardProfile(fields));
+        const profile=notes.filter(n=>belongsToProfile(n,subject));
+        const types=['原则','经历','喜好','厌恶','禁忌','习惯','性格','职责','能力','意图','姿态','衣着','健康','物品','行动'];
+        for (const kind of types) {
+            const title={意图:'当前打算',物品:'持有与保管',行动:'行动与近况'}[kind]||kind;
+            add(title,profile.filter(n=>n.kind===kind));
+        }
+    } else if (view==='人物关系') {
+        const pair=notes.filter(n=>relationshipKinds.has(n.kind) && n.subject===subject && n.target===target);
+        for (const dimension of [...dimensions,'其他记录']) {
+            add(dimension,pair.filter(n=>(n.dimension||'其他记录')===dimension));
+        }
+    } else {
+        const current=notes.filter(n=>n.current);
+        const events=notes.filter(n=>outcomeKinds.has(n.kind) && n.mode!=='state' && n.knowledge!=='猜测');
+        const uniqueEvents=new Map();
+        for (const n of events) uniqueEvents.set(JSON.stringify([n.source,n.quoteStart,n.quote]),n);
+        add('发生了什么',[...uniqueEvents.values()]);
+        add('当前进度',current.filter(n=>positionKinds.has(n.kind)));
+        add('未完约定',current.filter(n=>n.kind==='约定'));
+        add('留给玩家的选择',current.filter(n=>n.kind==='抉择' && n.subject===player));
+    }
+    return sections;
+}
+
+export function journalLine(note) {
+    return [note.dimension,line(note),note.matter && '事项 '+note.matter,note.permission && '许可 '+note.permission]
+        .filter(Boolean).join(' · ');
+}
