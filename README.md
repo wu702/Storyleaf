@@ -1,5 +1,7 @@
 # 叙笺 · Storyleaf
 
+[English](README.en.md)
+
 叙笺是 SillyTavern 和 TauriTavern 的角色扮演单聊扩展。接不上台词时，它会根据当前剧情给你几种玩家行动或对白，选一张插入草稿，改好再发。故事聊长了，还能按人物视角查谁知道什么、谁答应过什么，并回看原话。
 
 **[下载 1.0](https://github.com/wu702/Storyleaf/releases/tag/1.0) · [安装与第一次使用](INSTALL.md)**

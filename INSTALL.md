@@ -1,5 +1,7 @@
 # 安装与第一次使用
 
+[English](INSTALL.en.md)
+
 这份指南适用于叙笺 **1.0**（扩展版本 `1.0.0`）。请准备 SillyTavern 1.18.0 或 TauriTavern 2.5.0，以及在酒馆里能正常回复的 **Chat Completions** 模型连接。试用时关闭流式传输，开一条普通角色单聊。
 
 ## 1. 下载并解压
