@@ -4,6 +4,12 @@
 
 Storyleaf helps you write your side of a one-to-one SillyTavern or TauriTavern story. When a scene stalls, draft a few possible replies, edit one in the original composer and send it in your own words. When you return to a place later, you can look up who you met, which way you went and the message that established it.
 
+## Character replies remember your own typed turns, too
+
+In a chat managed by Storyleaf, type a message in the original composer and press the host's Send button. Before the host generates the normal character reply, Storyleaf selects relevant earlier passages, verified experiences and recent changes that the replying character could know. The host still supplies the character's identity, preset and formatting. Completed exchanges can become evidence for later turns. Editing or regenerating a message invalidates evidence unique to the replaced text. You can use this throughout a chat without ever opening Draft replies.
+
+In a real-model test using a fictional story, Wren and Nico had walked through the East Gallery from the Clock Room. When Nico later reported that the gate was bolted, the character request carried Wren's earlier journey and Nico's new observation separately. Wren replied, “We came through here from the Clock Room, but I only know it from that side. I don't know another way.” The model can still overlook a detail; Memory links back to the source message so you can check it.
+
 ## Write your first reply
 
 1. Open a new solo chat, or one already managed by Storyleaf. Select the book above the composer to draft a reply. You can start from the character's opening message.
