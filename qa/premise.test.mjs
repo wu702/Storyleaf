@@ -26,7 +26,8 @@ test('a previously offered draft or a repair example cannot supply an anchor',as
     },{player:'小禾',character:'芦青',current:[],latestExchange:[]},{category:'context',pov:'follow',previous:[{title:'致电',body:old}]},()=>{});
     assert.equal(batches.length,4);
     assert.deepEqual(result.keep,[]);
-    assert.equal(batches[2].repair.rejected[0].body,bad);
+    assert.ok(batches[2].repair.rejected[0].includes('引据'));
+    assert.ok(!JSON.stringify(batches[2].repair).includes(bad));
     assert.equal(result.counts.冲突,1);
 });
 

@@ -1,19 +1,45 @@
-import {readerText} from './author.js';
-import {ownTurnUtterance,spokenInput} from './attribution.js';
+import {asObligation,openReturnItem} from './obligations.js';
+import {exchangeRows,immediateScene,firstMeeting} from './exchange.js';
+import {readerText,playerProfile} from './author.js';
+import {rankCandidateLore} from './lore.js';
+import {spokenInput,thoughtSpans,sourceAllows,delegatedSpeaker} from './attribution.js';
 import {requestsPlayerReply} from './voice.js';
 import {inward,focusedAnswer} from './interior.js';
 import {knowledgeAnswer} from './decision.js';
+import {progressIntent} from './progress.js';
 import {references,characterSituation,sharingGuidance,accountGuidance} from './situation.js';
+import {routeQuestion,travelRule,itinerary,currentTravel} from './geography.js';
+import {observedPlaces} from './spatial-observations.js';
 export {references,useWording,completeUtterance} from './situation.js';
 
-export const continuity='人物离场后，须有返场依据才可在场行动。房间结构、固定设施和能被听见或看到的事以当前地点、角色卡及命中世界书为据；缺少依据时从已知物件和人物自身行动接写。从当前现场接写。接在已完成的动作之后，以有据的最新时点、在场者、物品持有和未完约定为起点。只知钟次时保留钟次，开场设定不能当作当前进度。人物可以在此刻做出新的动作。叙述谁一贯怎样、先前站在哪里、某项手续历来怎样办理，需要已有见闻；只有此刻可见时，就写此刻。人物按各自职责、能力和打算行动，从亲历、确实听到的转告和逐步相处中改变判断。托付和许可沿用原有对象、事项及条件。人物的偏好跟随适用情境，单次举动只说明当时。信任、亲密和边界可以并存，方向各有依据，许可只限原事项。';
-export const sceneWriting='顺着玩家当下的要求和人物自己的声音写。简单问答可以直接答，转场、碰撞或关系变化可以随现场展开。篇幅、节奏以及对白、动作和细节的比重由这一幕决定。人物有自己的关注点与取舍。面对在意的人、陌生人或旁观者，称呼、停顿、坦白到什么程度可以不同。玩家尚未作出的重要选择留给玩家。';
+export const continuity='旧事以执笔人可知的依据为限，承接已经发生的行动。人物起点来自设定，当前选择还受后来经历、现场与最新表态影响。可以坚持、破例、改变或首次作出决定。一次行动只证当次，转述和猜测保留来处；作者明确固定的创作决定继续适用。';
+export const sceneWriting='篇幅、节奏以及对白、动作和细节的比重由这一幕决定。保留玩家尚未作的选择。';
 export const asksSource=text=>/(?:消息来源|从谁|谁.{0,5}告诉|听谁|谁那里得知|怎么知道的|who told|how did you (?:learn|hear))/iu.test(text);
 export const asksVerbatim=text=>/(?:逐字|原话|完整(?:答话|台词|发言)|verbatim|exact words)/iu.test(text);
 
+// Recognize only a short, unambiguous player utterance. Mixed narration and
+// directed quotations keep the full evidence-selection path.
+export function bodyIntent(text) {
+    const raw=String(text||'').trim();
+    const quoted=/^(?:“([^“”]+)”|「([^「」]+)」|"([^"]+)")$/u.exec(raw);
+    const words=quoted?quoted.slice(1).find(Boolean):raw;
+    if (!words || words.length>140 || /[“”「」『』"\n]/u.test(words) || asksVerbatim(words) || asksSource(words)) return 'scene';
+    const inquiry=progressIntent(words);
+    if (inquiry) return inquiry;
+    if (firstMeeting(words) && /门|窗|door|window/iu.test(words) &&
+        !/[？?].+|后来怎么|以及|另外|还有|又是(?:谁|怎样)|最初是谁/u.test(words)) return 'opening-place';
+    if (asksPast(words)) return 'scene';
+    if (/^(?:请问[，,]?\s*)?(?:现在|这会儿)?(?:是)?几点(?:钟)?(?:了|啦|呢|呀|吗)?[？?。.!！]?$/u.test(words) ||
+        /^(?:what time is it|what.s the time)[?!.]?$/iu.test(words)) return 'clock';
+    if (/^(?:那|那么|请问[，,]?\s*)?(?:我.{0,28}(?:吗|么|行不行|可以吗)?|(?:能否|能不能|可以|能改|可不可以).{1,30})[？?]$/u.test(words) &&
+        /能否|可以|能不能|可否|能改|就(?:放|拿|去|把|走|交)|行不行/u.test(words)) return 'proposal';
+    if (/^(?:好[的啊]?[，,]\s*)?我(?:保证|答应|会(?:按时|准时|如期|尽快)).{1,35}[。！.!]?$/u.test(words) && !/[？?]|如果|假如|能不能/u.test(words)) return 'pledge';
+    return 'scene';
+}
+
 // A verified source span may contain narration around a line of dialogue.
 export function evidenceLabel(note) {
-    return [note.kind, note.speaker && '发言人 '+note.speaker,
+    return [note.kind,note.partialHearing && '只听清这一片段', note.speaker && '发言人 '+note.speaker,
         note.target && '对象 '+note.target, note.condition && '情境 '+note.condition,note.knowledge].filter(Boolean).join(' · ');
 }
 export function speechAnchor(floor,start) {return '第'+floor+'楼·'+start;}
@@ -54,6 +80,11 @@ function recalledSpeech(submitted,lines,viewer,askSource,people,visible=[]) {
     // witnessed speech addressed to the viewer, not the questioner's identity.
     const possible=askSource ? lines.filter(r=>r.speaker!==viewer && (r.target===viewer || r.target?.split('、').includes(viewer))) :
         lines.filter(r=>!speakers.length || speakers.includes(r.speaker));
+    if (!askSource && !explicit.length && /你(?:刚才|刚刚|方才|上一次)(?:对我|跟我|向我)?说/u.test(query)) {
+        const latest=possible.filter(r=>r.speaker===viewer && r.target?.split('、').includes(submitted.name) &&
+            r.floor<submitted.index && r.whole && r.quote).sort((a,b)=>b.floor-a.floor || a.start-b.start);
+        if (latest.length && submitted.index-latest[0].floor<=2) return latest.filter(r=>r.floor===latest[0].floor);
+    }
     const namedTopic=askSource && /(?:知道|听说过|听说|听过)([^，。？！?？“”]{2,30}?)(?:吗|么)[？?]/u.exec(query)?.[1]
         ?.replace(/^(?:那道|那个|这个|那件|这件|这条|那个所谓的)/u,'');
     const withoutNames=text=>names.reduce((s,name)=>s.replaceAll(name,' '),text);
@@ -133,29 +164,174 @@ function reportedSource(r,listener,names,style) {
         (upstream ? '当面告知者：'+r.speaker+'。'+r.speaker+'将消息归给：'+upstream+'。' : '当面告知者：'+r.speaker+'。')+
         '只用于间接转述的发言内容：'+content;
 }
+const asksPast=text=>/最初|起初|原先|原来|最早|原本|以前|之前|曾经|先前|当时|当初|后来怎么|改过|追溯|回顾|原话|逐字|originally|at first|previously/iu.test(text||'');
+const amended=text=>/(?:改(?:在|成|为|到)|改期|改口|取消|收回|撤回|照旧|不变|reschedul|instead)/iu.test(text||'');
+function obsoleteTerms(s,viewer,before,ref) {
+    const row=s.rowAt?.(ref.floor);
+    if (!row || !ref.quote) return false;
+    const notes=(s.notesAt?.(row)||[]).filter(n=>n.kind==='事项' && n.mode==='state' && s.visible(n.id,viewer,before) &&
+        n.quoteStart<ref.start+ref.quote.length && ref.start<n.quoteStart+n.quote.length);
+    return notes.length>0 && notes.every(n=>!s.currentAt(n.id,viewer,before));
+}
+// A just-sent, witnessed transfer applies before async memory extraction.
+export function displacedByTransfer(note,transfers,floor) {
+    if (!note || !transfers.length) return false;
+    return transfers.some(t=>{
+        if (floor>=t.floor) return false;
+        if (note.kind==='物品') return note.subject===t.item && /持有|保管|归属/u.test(note.slot||note.value||'');
+        const obligation=asObligation(note);
+        return openReturnItem(obligation)===t.item && obligation.subject===t.holder && obligation.target===t.giver;
+    });
+}
+const spanKey=r=>JSON.stringify([r.floor,r.start,r.quote]);
+function placedSince(s,viewer,ref,item,before) {
+    const end=before===Infinity?s.rows.length:s.rows.findLastIndex(r=>r.index<before)+1;
+    for (const row of s.rows.slice(Math.max(0,end-32),end).reverse()) {
+        if (row.index<=ref.floor) break;
+        if (!s.mayUseOwnLine?.(row.id) || delegatedSpeaker([s.previousRow?.(row),row].filter(Boolean),row)) continue;
+        if (row.text.length>8000) continue;
+        const notes=s.notesAt?.(row)||[];
+        const narration=row.text.replace(/“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)/gu,q=>' '.repeat(q.length));
+        const excerpts=row.name===viewer?[{quote:row.text,start:0}]:
+            [...notes.filter(n=>n.kind==='行动' && s.visible(n.id,viewer,before)).map(n=>({quote:n.quote,start:n.quoteStart})),
+                ...(s.sceneNotes?.(row,viewer,before)||[]).filter(n=>n.kind==='行动' && !n.speaker && !n.partialHearing)];
+        for (const e of excerpts) {
+            const prose=e.quote?.replace(/“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)/gu,q=>' '.repeat(q.length));
+            if (!prose || !Number.isInteger(e.start)) continue;
+            for (const m of prose.matchAll(/(?:^|[。！？；\n])\s*([\p{L}]{0,10}?(?:把|将)([\p{L}\p{N}]{1,18}?)(?:放|搁|摆|置)(?:在|到|回|进)([^，,。！？；\n]{1,24}))/gu)) {
+                if (m[2]!==item || /想|打算|准备|也许|可能|没有|如果|要是|梦见|曾经|回忆|是否|不要|本想|试图/u.test(m[1])) continue;
+                const start=e.start+m.index+m[0].indexOf(m[1]);
+                const tail=row.text[start+m[1].length];
+                if (!narration.startsWith(m[1],start)) continue;
+                if (tail==='？' || tail==='?' || !sourceAllows(row,viewer,start,m[1].length) || notes.some(n=>
+                    start<n.quoteStart+n.quote.length && n.quoteStart<start+m[1].length && !s.visible(n.id,viewer,before))) continue;
+                return {floor:row.index,author:row.name,start,quote:m[1],reason:'后续可见动作更新了手中状态'};
+            }
+        }
+    }
+    return '';
+}
+export function currentTurnTerms(s,viewer,scene,before=Infinity,represented=new Set(),question,onPlacement) {
+    const end=s.rows.findLast(r=>r.index<before)?.index;
+    const transfers=scene.filter(r=>r.holder && r.floor===end);
+    const states=scene.filter(r=>r.id && r.mode==='state' && ['物品','约定','事项','抉择'].includes(r.kind) && s.currentAt(r.id,viewer,before));
+    const recent=[...scene].sort((a,b)=>b.floor-a.floor || b.start-a.start);
+    const change=recent.find(r=>r.kind==='发言' && r.speaker && amended(r.quote) && !obsoleteTerms(s,viewer,before,r) &&
+        !/[？?]|假如|如果|是否|能否|要不要|也许|或许/u.test(r.quote));
+    const lines=[];
+    // While the new exchange is being indexed, an older note can still be
+    // "current" in storage. Do not advertise its superseded deadline alongside
+    // the one unambiguous revision of this pair's own open arrangement.
+    const earlier=change?states.filter(r=>r.floor<change.floor && ['约定','事项'].includes(r.kind)).map(r=>s.entry(r.id)?.note)
+        .filter(n=>n && [n.subject,n.target].includes(change.speaker) && [n.subject,n.target].includes(change.target)):[];
+    const topics=new Set(earlier.map(n=>n.obligationKey||n.topic||n.slot).filter(Boolean));
+    const confirmed=change && /(?:可以|同意|说好|改为|改成|收回|撤回|取消|照旧|就定)/u.test(change.quote);
+    const oldInstruction=change && (s.notesAt?.(s.rowAt?.(change.floor))||[]).some(n=>
+        n.quote===change.quote && displacedByTransfer(n,transfers,change.floor));
+    let changeWritten=false;
+    for (const r of [...states].sort((a,b)=>b.floor-a.floor || b.start-a.start).slice(0,3)) {
+        const n=s.entry(r.id)?.note;
+        if (!n || (confirmed && topics.size===1 && earlier.includes(n))) continue;
+        if (n.kind==='物品' && question!==undefined) {
+            const hand=/(?:持有|握着|拿着|捏着|攥着|握住)([\p{L}\p{N}]{1,24})(?=[，。！？\s]|$)/u.exec(n.value||'');
+            const item=hand?.[1]||n.subject;
+            if (end-r.floor>4 && !question.includes(item) &&
+                !/手(?:上|里|中).{0,10}(?:有|拿|握|什么)|谁.{0,10}(?:拿着|持有|保管)/u.test(question)) {
+                represented.add(r.id);continue;
+            }
+            if (/手(?:上|里|中)|握着|拿着|捏着|攥着/u.test(n.quote) && item) {
+                const later=placedSince(s,viewer,r,item,before);
+                if (later) {
+                    lines.push('第'+later.floor+'楼动作「'+later.quote+'」，当时已放下；保管归属另依原据。');
+                    represented.add(r.id);onPlacement?.(later);continue;
+                }
+            }
+        }
+        const sameChange=change && !oldInstruction && change.floor===r.floor && change.quote===r.quote;
+        const value=sameChange?change.quote:n.value;
+        const wording=[sameChange && change.speaker,n.topic||n.subject,n.phase,value,
+            n.condition && !value?.includes(n.condition) && n.condition].filter(Boolean).join(' · ');
+        lines.push('第'+r.floor+'楼 '+wording.slice(0,300));
+        represented.add(r.id);
+        if (sameChange && wording.slice(0,300).includes(change.quote)) {
+            changeWritten=true;represented.add(spanKey(change));
+        }
+    }
+    if (change && !changeWritten && !oldInstruction) {
+        lines.push('第'+change.floor+'楼 '+change.speaker+'最近改口「'+change.quote.slice(0,260)+'」');
+        if (change.quote.length<=260) represented.add(spanKey(change));
+    }
+    if (transfers.length) {
+        const outcome=transfers.map(t=>'第'+t.floor+'楼已交付，'+t.item+'现由'+t.holder+'持有。');
+        return [...lines,...outcome,'从接手后的状态写。'].join('\n');
+    }
+    if (!lines.length) return '';
+    return '当前条件：'+lines.join('；')+'。';
+}
+function journeyForWriter(s,places,viewer,turn) {
+    const lines=[],seen=new Set();
+    for (const r of places.slice(0,7)) {
+        const key=JSON.stringify([r.floor,r.start,r.quote]);
+        if (seen.has(key)) continue;
+        const route=places.find(p=>p.type==='route' && p.standing==='observed' && p.floor===r.floor && p.quote===r.quote && p.from && p.to);
+        if (route) {
+            const row=s.rowAt?.(r.floor);
+            const names=[...new Set([viewer,...(turn.participants||[]),...(s.entry?.(route.id)?.note?.known||[]).slice(0,12)])];
+            const travellers=row?observedPlaces(row,names,s.previousRow?.(row)).filter(n=>n.spatial.type==='position' && n.quote===route.quote &&
+                n.spatial.place===route.to).map(n=>n.subject):[];
+            if (travellers.includes(viewer)) {
+                lines.push('第'+r.floor+'楼 · '+viewer+'本人的去程经历：'+travellers.join('、')+'从'+route.from+'出发'+(route.via?'，经'+route.via:'')+'到达'+route.to+'。回忆这一趟要保留原起点、经过和同行者。自称走过其他入口需要另外的亲历依据。');
+            } else lines.push('第'+r.floor+'楼 · 当时已知的路段：'+route.quote);
+            if (route.statusQuote) lines.push('第'+route.statusFloor+'楼 · 后来可知的通行变化：'+route.statusQuote);
+            else if (route.access==='unknown') lines.push('这段去程留下了来路，当前能否原路折返仍待确认。');
+        } else lines.push('第'+r.floor+'楼 · '+r.status+(r.speaker?' · '+r.speaker+'表述':'')+'：'+r.quote+
+            (r.statusQuote?'；第'+r.statusFloor+'楼的最新通行情况：'+r.statusQuote:''));
+        seen.add(key);
+    }
+    for (const fact of turn.submittedRoute||[]) {
+        const f=fact.spatial;
+        lines.push('第'+turn.latest.index+'楼 · 本轮玩家'+turn.latest.name+'报告其刚见到的变化：'+f.via+'，'+
+            ({blocked:'通路封闭',open:'通路开放',conditional:'通行有条件'}[f.access])+'。回应这条最新描述；玩家所见与'+viewer+'本人过去走过哪里分开。');
+    }
+    return lines;
+}
 export function storyPrompt(s,session,viewer,inHistory=new Set(),projectedSpeech=[],observations=[],style,turn={}) {
     const focus=session.focus?.trim()||viewer;
     const latest=turn.latest??s.rows.at(-1);
     const question=latest?.user?spokenInput(latest.text,latest.name,focus):'';
-    const {refs,partial}=references(s,focus,question,turn.before);
+    const found=turn.material??references(s,focus,question,turn.before);
+    const transfers=(turn.immediate||[]).filter(r=>r.holder && r.floor===latest?.index);
+    const refs=found.refs.filter(r=>asksPast(question) || !displacedByTransfer(s.entry?.(r.id)?.note,transfers,r.floor));
+    const partial=found.partial;
+    const historyFloors=new Set(exchangeRows(s.rows,turn.before).map(r=>r.index));
+    for (const item of turn.immediate||[]) {
+        if (!historyFloors.has(item.floor) && !refs.some(r=>r.floor===item.floor && r.start===item.start && r.quote===item.quote)) {
+            refs.push({...item,statement:'当时的'+item.kind+' · '+item.quote});
+        }
+    }
+    turn.onReferences?.(refs);
     if (!asksVerbatim(question) && !asksSource(question)) turn.onRecall?.(knowledgeAnswer(question,refs,focus));
-    const speech=[...projectedSpeech,...refs.filter(r=>r.kind==='发言' && !inHistory.has(r.id))];
+    const seenSpeech=new Set();
+    const speech=[...projectedSpeech,...refs.filter(r=>r.kind==='发言' && !inHistory.has(r.id))].filter(r=>{
+        const key=JSON.stringify([spanKey(r),r.gist,r.speaker,r.target,r.condition]);
+        if (seenSpeech.has(key) || (!asksPast(question) && (turn.represented?.has(spanKey(r)) || obsoleteTerms(s,focus,turn.before??Infinity,r)))) return false;
+        seenSpeech.add(key);return true;
+    });
     const discretion=[sharingGuidance(speech,refs),accountGuidance(question)].filter(Boolean).join(' ');
-    if (discretion) turn.onDiscretion?.(discretion);
-    const lastFloor=(s.rows.at(-1)?.index??-1)+1;
+    const lastFloor=(latest?.index??-1);
     const identified=new Set(s.rows.slice(-16).map(r=>r.name));
     const people=new Set([...identified,...(s.people?.()||[]),...speech.map(r=>r.speaker)]);
-    const asksTime=latest?.user && /几点|什么时刻|哪一刻|何时到|钟次|what time/iu.test(latest.text);
+    const asksTime=latest?.user && /几点|什么时刻|哪一刻|何时到|钟次|what time/iu.test(question);
     const clock=asksTime ? refs.filter(r=>r.kind==='时间' && r.quote && !['猜测','说者声称'].includes(r.knowledge))
         .sort((a,b)=>b.floor-a.floor)[0] : undefined;
-    const askSource=latest?.user && asksSource(latest.text);
-    const recalled=recalledSpeech(latest,speech,focus,askSource,people,refs);
-    const exact=latest?.user && asksVerbatim(latest.text);
+    const askSource=latest?.user && asksSource(question);
+    const recalled=recalledSpeech(latest?.user?{...latest,text:question}:latest,speech,focus,askSource,people,refs);
+    const exact=latest?.user && asksVerbatim(question);
     // A direction to develop the scene can include a short question in dialogue.
-    const developsScene=latest?.user && /(?:续写|接写|继续写|接着写|写接下来|写出接下来|把这一幕写|展开这(?:一|个)?(?:幕|场景)|继续这场|continue (?:the|this) scene|write what happens next)/iu.test(outsideSpeech(latest.text));
+    const developsScene=latest?.user && /(?:续写|接写|继续写|接着写|写接下来|写出接下来|把这一幕写|展开这(?:一|个)?(?:幕|场景)|继续这场|continue (?:the|this) scene|write what happens next)/iu.test(outsideSpeech(question));
     const sourceGuidance=askSource ? (()=>{
         const account=recalled[0];
-        const verbatim=exact || /直接引/u.test(latest.text);
+        const verbatim=exact || /直接引/u.test(question);
         return account ? [
             verbatim?heardAccount(account,focus):reportedSource(account,focus,[...people],style),
             '说到这条消息的来历时，分清本人知道什么、谁当面转告，以及转告者声称消息来自谁。',
@@ -164,7 +340,7 @@ export function storyPrompt(s,session,viewer,inHistory=new Set(),projectedSpeech
         ] : ['材料没有核定这条消息的获知依据。角色只说自己能知道的部分，未知内容和来源留空。'];
     })() : [];
     if (askSource && !developsScene) {
-        return ['按'+focus+'的视角回答这次问到的消息来源。',...sourceGuidance,discretion,continuity,sceneWriting].filter(Boolean).join('\n');
+        return ['按'+focus+'的视角回答这次问到的消息来源。',...sourceGuidance,discretion].filter(Boolean).join('\n');
     }
     if ((recalled.length || exact) && !developsScene) {
         const quote=recalled.length>1 ? '同一次答话中，可逐字核对的各段依次为：'+recalled.map(r=>'“'+r.quote+'”').join('、')+'。照录时保留每段的边界，人物自己的解释另写。' : recalled[0]?.whole ? '愿意直接引用时，引号中的文字逐字照录：“'+recalled[0].quote+'” 人物自己的称呼、习语及解释放在引语外。' :
@@ -173,25 +349,31 @@ export function storyPrompt(s,session,viewer,inHistory=new Set(),projectedSpeech
             ...speechGroups(recalled,lastFloor,identified),
             !exact && '可用自己的话说清此句的意思，并点名当时实际说话的人。',
             quote,
-            '回答围绕所问的这次发言，其他世界设定和秘密各守其知情范围。',
-            discretion,continuity,sceneWriting].filter(Boolean).join('\n');
+            discretion].filter(Boolean).join('\n');
     }
     const situation=characterSituation(s,focus,question,{before:turn.before,other:latest?.name===focus?'':latest?.name,
         precise:focusedAnswer(question) && !developsScene,material:{refs,partial}});
-    const guide=[situation.expression,situation.inquiry].filter(Boolean).join('\n');
+    const travel=routeQuestion(question);
+    const places=travel?currentTravel(s.spatialEvidence?.(focus,question,turn.before??Infinity)||[],turn.immediate||[]):[];
+    const trip=travel?itinerary(places,focus,question):null;
+    const cast=s.castEvidence?.(focus,question,turn.before??Infinity,3)||[];
+    turn.onReferences?.([...places,...cast]);
+    const guide=[situation.expression,situation.inquiry,
+        travel && travelRule,
+        ...(travel?journeyForWriter(s,places,focus,turn):[]),
+        trip && (trip.legs.length?'有原楼支持的通路段：'+trip.legs.map(r=>r.from+' → '+r.to+(r.via?'（'+r.via+'）':'')+'，第'+r.floor+'楼').join('；'):trip.status),
+        ...cast.map(r=>'第'+r.floor+'楼 · '+r.name+' · '+r.status+'：'+r.quote)].filter(Boolean).join('\n');
     turn.onExpression?.(guide);
-    return [continuity,sceneWriting,guide,discretion,...sourceGuidance,
-        '以下是'+focus+'可引用的观察，按标注的楼和条件理解。转述只代表有人这样说过。其他同场人物各有知情范围。旧楼只证明当时的观察，私下叙述不可代作本人物亲历。',
-        partial && '本次检索仅覆盖部分材料，未知处保留不确定。',
-        speech.length && '历史方括号标示已核证的连续原文片段。楼作者负责写下这一楼，实际发言按各片段标注。回想时对准所问的人、听者与场合；愿意直接引用就忠实引用其中的台词，转述保留原意和说者。若决定按要求逐字复述，有完整台词标记时把对应整句原样放进对白，勿只摘答案词却称它为整句。标作大意的材料只可转述。近三楼表示对话距离，记得多清楚仍看剧情时间、注意与复述经历。人物可以保密；遗忘、没听清或混淆需在剧情中有依据。直接写角色回应，不抄标注。',
+    return [developsScene && sceneWriting,guide,discretion,...sourceGuidance,
+        '以下是'+focus+'可引用的现场依据。'+continuity,
+        partial && '检索未覆盖的事实保持未知。',
         ...speechGroups(speech,lastFloor,identified),...observations,
         ...refs.flatMap(r=>{
-            if (r.kind==='发言' || inward(r) || r.kind==='判断') return [];
+            if (r.kind==='发言' || inward(r) || r.kind==='判断' || (!asksPast(question) && turn.represented?.has(r.id))) return [];
             if (inHistory.has(r.id)) return r.currentChange ? ['第'+r.floor+'楼目前的'+r.kind+'：'+r.statement] : [];
             return ['第'+r.floor+'楼（楼作者 '+r.author+' · '+evidenceLabel(r)+'）'+(r.gist?'大意：'+r.gist:
                 (r.currentChange?'目前的'+r.kind+'：':'')+r.statement+'；原文「'+r.quote+'」')];
         }),
-        refs.some(r=>['物品','时间','约定'].includes(r.kind)) && '同一物品、进度或钟次的旧楼与新楼不一致时，按当前人物确实可知的最近一楼回答。已归还的物品按归还后的持有人答；未完的条件仍待办。',
         asksTime && (clock?'最近的已知时间（第'+clock.floor+'楼）：「'+clock.quote+'」。回答时间时，保留原文的钟次或其他时间界限，别略掉“第几声”或另推钟点。':
             '所问的时间缺少直接依据时，说自己不清楚。')].filter(Boolean).join('\n');
 }
@@ -203,13 +385,14 @@ function excerpt(value,limit) {
     return stop<0?'':prefix.slice(0,stop+1).trim();
 }
 export function outsideSpeech(text) {
-    return text.replace(/“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)/gu,'');
+    return text.replace(/“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)|(?:^|(?<=\s))'[^'\n]+'(?=[.!?,\s]|$)/gu,'');
 }
 // Infer grammar locally. Only the grammatical labels may cross a knowledge boundary.
 const action=/^(?:轻轻|慢慢|轻声|低声|下意识|只是|终于|又|便|正|也|先|忽然|仍|刚|还|就|已经|没有|没|才)*(?:把|将|朝|向|在|从|望|盯|挪|停|捏|拉|伸|垂|抿|靠|握|接|抬|点|笑|想|感到|觉得|知道|站|伸|收|看|走|坐|转|问|说|递|拿|扶|等|听|交|进|到|留|答|推|摸|压|摇|低|退|张|打量|合上|放|踮|顺着|侧过|开口)/u;
 function grammar(text,owner,other) {
     const prose=outsideSpeech(text).trim();
     if (!prose || /^(?:[（(]\s*)?(?:请(?:用|写|代写)|用.{0,8}的口吻|please\s+write)/iu.test(prose)) return {};
+    if (/^(?:我(?:知道了?|明白了?|懂了?|来拿|来吧)|你(?:说吧|先说|先来|知道吗|听我说)|我(?:想|可以|能不能|愿意)[^，,。！？；;]{0,25}[吗么吧呢]|等一(?:下|会儿))[。！？!?…]*$/u.test(prose)) return {};
     const subjects=[...new Set([owner,other,'我','你','她','他'].filter(Boolean))];
     const starts=prose.split(/[。！？，、；;,.!?\n]/u).map(s=>s.trim()).filter(Boolean);
     const leads=starts.map(part=>subjects.find(w=>part.startsWith(w) && action.test(part.slice(w.length)))).filter(Boolean);
@@ -230,51 +413,124 @@ function grammar(text,owner,other) {
     const forms=subjects.filter(w=>prose.includes(w));
     return {self,address,forms,lead};
 }
-export function writingFrame(rows,player,character) {
-    let user,actor;
-    const tail=rows.slice(-13);
-    for (let i=tail.length-1;i>=0;i--) {
-        const row=tail[i];
-        if (!row.user && tail[i-1]?.user && requestsPlayerReply(tail[i-1].text,player)) continue;
-        if (row.user ? user || row.name!==player : actor || row.name!==character) continue;
-        const g=grammar(row.text,row.name,row.user?character:player);
-        if (!g.self && !outsideSpeech(row.text).trim() && /[我你]/u.test(row.text)) {
-            g.dialogue=true;g.address=row.text.includes('你');
-        }
-        if (!g.self && row.user && ['first','second','third','omit'].includes(row.narration)) g.self=row.narration;
-        if (g.self || g.dialogue) {
-            const found={...g,floor:row.index+1};
-            if (row.user) user=found; else actor=found;
-        }
-        if (user && actor) break;
+// Only grammar labels and known names leave this analysis. A speaker's quoted
+// "I" and the first person mentioned in someone else's action are not narrators.
+function taggedExamples(source,player,character) {
+    const examples=new Map();
+    let owner='',lines=[];
+    function flush() {
+        if (!owner) return;
+        const text=lines.join(' ').replaceAll('{{user}}',player).replaceAll('{{char}}',character);
+        const sample=grammar(text,owner,owner===player?character:player);
+        if (sample.self) examples.set(owner,sample);
     }
-    // Alternating I/you turns switch speakers. A stable second-person player
-    // narrative (you/she) keeps the original narrator when the player acts.
-    const exchange=(actor?.self==='first' || actor?.dialogue) && actor.address;
-    const counterpart=exchange?'first':actor?.address && ['second','third'].includes(actor.self)?'second':undefined;
-    const pov=user?.self||counterpart||
-        (actor?.self==='third'?'third':undefined);
+    for (const line of String(readerText(source)||'').slice(0,24000).split(/\r?\n/u)) {
+        const colon=line.search(/[:：]/u);
+        const tag=colon<0?'':line.slice(0,colon).trim();
+        if (['{{user}}','{{char}}',player,character].includes(tag)) {
+            flush();
+            owner=tag==='{{user}}'?player:tag==='{{char}}'?character:tag;
+            lines=[line.slice(colon+1)];
+        } else if (/^\s*<START>\s*$/iu.test(line) || /^[^\s:：]{1,32}[:：]/u.test(line)) {
+            flush();owner='';lines=[];
+        } else if (owner) lines.push(line);
+    }
+    flush();return examples;
+}
+const explicitMode={第一人称:'first',第二人称:'second',第三人称:'third',省略主语:'omit'};
+const frameCache=new WeakMap();
+function rowGrammar(row,player,character) {
+    const cached=frameCache.get(row);
+    if (cached && cached.player===player && cached.character===character && cached.text===row.text && cached.narration===row.narration) return cached.g;
+    const text=spokenInput(row.text||'',row.name||'原作者','');
+    const g=grammar(text,row.name,row.user?character:player);
+    frameCache.set(row,{player,character,text:row.text,narration:row.narration,g});
+    return g;
+}
+const histories=new WeakMap();
+export function instructedMode(text,owner,other,player,batch=false) {
+    const outside=outsideSpeech(spokenInput(text,player,''));
+    const cn=/(?:改用|使用|采用|改成|改为|切换到|切到|请以|请用|以|用|本批[：:\s]*|人称[：:\s]*)(第一人称|第二人称|第三人称|省略主语)/gu;
+    const en=/\b(?:write in|use|switch to)\s+(?:the\s+)?(first|second|third)[ -]person\b/giu;
+    const negative=/(?:不(?:想|要|必|能|可|准|可以|需要|应该)?(?:再|继续)?|别(?:再)?|禁止|避免|无需|勿|不要让.{0,10}|(?:do not|don't|never|avoid))\s*$/iu;
+    let result;
+    for (const sentence of outside.split(/[。！？；;.!?\n]/u)) {
+        let target=player;
+        for (const clause of sentence.split(/[，,]/u)) {
+            const namesActor=name=>name && (clause.includes('写'+name) || clause.includes('让'+name) ||
+                clause.includes('替'+name) || ['旁白','叙述','视角','行动','动作','用','改用','使用','采用'].some(term=>
+                    clause.includes(name+'的'+term) || clause.includes(name+term)));
+            const character=owner===player?other:owner;
+            if (/候选|玩家(?:的)?(?:正文|旁白|叙述|行动|视角|用)|\b(?:player|candidate)s?\b/iu.test(clause) || namesActor(player)) target=player;
+            else if (/正文|角色(?:的)?(?:旁白|叙述|行动|视角|用)|\bcharacter\b/iu.test(clause) || namesActor(character)) target=character;
+            if (target!==owner) continue;
+            for (const m of [...clause.matchAll(cn),...clause.matchAll(en)].sort((a,b)=>a.index-b.index)) {
+                const prefix=clause.slice(0,m.index);
+                if (negative.test(prefix) || /(?:惯|习惯|喜欢|总是|曾经|以前|原来|以前都)\s*$/u.test(prefix)) continue;
+                if (!batch && /^(?:以|用)/u.test(m[0]) && !/请|以后|接下来|从现在|这次|本轮|改|切换|旁白|人称/u.test(prefix)) continue;
+                const self=explicitMode[m[1]]||m[1].toLowerCase();
+                result={self,lead:self==='third'?owner:undefined};
+            }
+        }
+    }
+    return result;
+}
+export function writingFrame(rows,player,character,examples='',before=Infinity,revision) {
+    let user,actor;
+    const end=before===Infinity?rows.length:rows.findLastIndex(r=>r.index<before)+1;
+    const cached=revision!==undefined && histories.get(rows);
+    const same=cached && cached.revision===revision && cached.player===player && cached.character===character && cached.end<=end;
+    const begin=same?cached.end:0;
+    let completed=same && cached.completed, sent=same && cached.sent;
+    for (let i=begin;i<end && !completed;i++) {
+        const row=rows[i];
+        if (row.user && row.name===player) sent=true;
+        else if (sent && !row.user && row.name===character && !(rows[i-1]?.user && requestsPlayerReply(rows[i-1].text,player,character))) completed=true;
+    }
+    for (let i=end-1;i>=begin && (!user || !actor);i--) {
+        const row=rows[i];
+        if (row.user && row.name===player && !row.generated) {
+            if (/人称|省略主语|[ -]person\b/iu.test(row.text)) {
+                actor??=instructedMode(row.text,character,player,player);
+                user??=instructedMode(row.text,player,character,player);
+            }
+            if (!user) {
+                const sample=rowGrammar(row,player,character);
+                if (sample.self) user=sample;
+            }
+        } else if (!actor && !row.user && row.name===character && !(rows[i-1]?.user && requestsPlayerReply(rows[i-1].text,player,character))) {
+            const sample=rowGrammar(row,player,character);
+            if (sample.self) actor=sample;
+        }
+    }
+    if (same) {user??=cached.user;actor??=cached.actor;}
+    if (revision!==undefined) histories.set(rows,{revision,player,character,end,user,actor,completed,sent});
+    if (!completed) user=undefined;
+    if (!actor && examples) actor=taggedExamples(examples,player,character).get(character);
     const styles={first:'第一人称',second:'第二人称',third:'第三人称',omit:'省略主语'};
-    const terms=entry=>entry?.forms?.length?'。原文使用的称呼有'+entry.forms.join('、'):'';
-    const actorLead=actor?.lead;
-    const actorForm=actor?.self==='third' && actorLead?'。第一处角色行动用“'+actorLead+'”起句，指'+character+'，接角色自己的动作':
-        actor?.self==='second'?'。旁白用“'+(actorLead||'你')+'”起句写'+character+'自己的动作。对白中称呼听者时随说话人换位':
-        actor?.self==='omit'?'。角色动作以动词起句，省略姓名和人称主语，随后接台词':'';
-    const characterVoice=actor?(actor.dialogue?'最近角色以直接对白接话':'最近角色叙述采用'+styles[actor.self])+actorForm+terms(actor)+'。':'';
-    const subject=pov==='third' && user?.lead?'，沿用“'+user.lead+'”指玩家。'+
-        (user.lead===player?'以姓名引出玩家动作，后续自然省略或用代词':'玩家动作优先用原代词，另一人可称“'+character+'”消歧'):'';
-    const playerVoice=pov?'玩家行动采用'+styles[pov]+subject+(pov==='first' && (exchange || user?.address)?'，以“你”称呼对方':'')+terms(user || actor)+'。':'';
-    return {pov,characterVoice,playerVoice,playerSubject:user?.lead};
+    const ambiguous=user?.self==='third' && actor?.self==='third' && user.lead===actor.lead;
+    const playerSubject=ambiguous?player:user?.lead;
+    function guide(owner,other,sample,subject) {
+        if (!sample) return owner===character?owner+'沿用宿主角色卡、当前预设和本轮写作要求的旁白与排版。':
+            owner+'以直接对白或省主语的动作接话；容易混淆时点名行动者。';
+        return owner+'的旁白采用'+styles[sample.self]+(subject?'，行动主语“'+subject+'”指'+owner:'')+'。'+
+            (ambiguous?'两人的原代词相同，开头点名'+owner+'，另一人称'+other+'。':'')+
+            '引号内的“我”属于实际说话者，对方的举动须有现场依据。'+
+            (owner===character?'宿主预设和本轮明确的执笔与排版要求优先。':'');
+    }
+    return {pov:user?.self||'unknown',playerPovState:!completed?'awaiting-exchange':user?'detected':'no-narration',
+        characterVoice:guide(character,player,actor,ambiguous?character:actor?.lead),
+        playerVoice:guide(player,character,user,playerSubject),playerSubject};
 }
 export function playerSamples(s,player,before=Infinity) {
     const samples=[];
     for (const owner of s.rows.slice(-16).reverse()) {
         for (const n of s.records[owner.id]?.notes||[]) {
             const r=s.lookup(n.source);
-            if (inward(n) || n.kind==='判断' || owner.index>=before || !r?.user || r.name!==player || (n.speaker ? n.speaker!==player : n.subject!==player)) continue;
+            if (inward(n) || n.kind==='判断' || owner.index>=before || !r?.user || r.generated || r.name!==player || (n.speaker ? n.speaker!==player : n.subject!==player)) continue;
             if (!s.visible(n.id,player,before) || !Number.isInteger(n.quoteStart) ||
                 !r.text.startsWith(n.quote,n.quoteStart) || !n.quote || n.quote.length>240) continue;
-            if (!samples.some(x=>x.floor===r.index+1)) samples.push({floor:r.index+1,text:n.quote});
+            if (!samples.some(x=>x.floor===r.index)) samples.push({floor:r.index,text:n.quote});
             if (samples.length===3) return samples;
         }
     }
@@ -296,65 +552,172 @@ export function sharedCardFields(fields,owner) {
     }
     return [...new Set(facts)].join('。');
 }
+// The prose may explicitly identify its owner's thoughts before asynchronous
+// memory extraction finishes. Keep this separate from witnessed scene facts.
+export function currentThoughts(s,viewer,before=Infinity) {
+    const turns=exchangeRows(s.rows,before), output=[];
+    for (const row of [...turns].reverse()) {
+        if (!s.mayUseOwnLine?.(row.id) || delegatedSpeaker([s.previousRow?.(row),row].filter(Boolean),row)) continue;
+        for (const thought of thoughtSpans(row)) {
+            if (thought.quote.length>240 || !thought.known.includes(viewer) || !sourceAllows(row,viewer,thought.start,thought.quote.length)) continue;
+            if ((s.notesAt?.(row)||[]).some(n=>!s.visible(n.id,viewer,before) && thought.start<n.quoteStart+n.quote.length && n.quoteStart<thought.start+thought.quote.length)) continue;
+            output.push({floor:row.index,start:thought.start,quote:thought.quote,reason:'执笔人自己的心声'});
+            if (output.length===2) return output;
+        }
+    }
+    return output;
+}
+export function sceneReferences(s,viewer,question='',before=Infinity) {
+    const turns=exchangeRows(s.rows,before),ids=new Set(turns.map(row=>row.id));
+    const priority=turns.flatMap(row=>s.records?.[row.id]?.notes||[]).filter(n=>ids.has(n.source) &&
+        n.mode==='event' && ['行动','发言'].includes(n.kind) && s.visible(n.id,viewer,before))
+        .sort((a,b)=>s.lookup(b.source).index-s.lookup(a.source).index).map(note=>({note,score:1}));
+    return references(s,viewer,question,before,priority);
+}
+// Each consumer starts from the same current, witnessed state. A recalled
+// source outside the current exchange is supplied separately as history.
+export function currentScene(s,viewer,player,character,before=Infinity,question='',material,located) {
+    const turns=exchangeRows(s.rows,before);
+    const floors=new Set(turns.map(row=>row.index));
+    const immediate=(located??immediateScene(s,viewer,player,character,before,question)).filter(n=>floors.has(n.floor));
+    const refs=(material||sceneReferences(s,viewer,question,before)).refs;
+    const end=turns.at(-1)?.index,transfers=immediate.filter(r=>r.holder && r.floor===end);
+    const result=[];
+    for (const item of [...transfers,...refs,...immediate]) {
+        if (displacedByTransfer(s.entry?.(item.id)?.note,transfers,item.floor)) continue;
+        if (item.historical || inward(item) || ['判断','意图','性格','喜好','原则','经历'].includes(item.kind)) continue;
+        if (item.mode==='state' && item.id && !s.currentAt(item.id,viewer,before)) continue;
+        if (!floors.has(item.floor) && item.mode!=='state') continue;
+        if (!result.some(n=>n.floor===item.floor && n.start===item.start && n.kind===item.kind)) result.push(item);
+    }
+    return result;
+}
 export async function candidateContext(c,s,_legacyDirector,direction='',world=[]) {
     const fields=c.getCharacterCardFields?.()||{};
-    const tail=s.rows.slice(-2);
-    const last=tail.at(-1);
-    const turns=tail.filter((row,i)=>row===last || (i===0 && row.user && !last.user));
-    const sourceIds=new Set(turns.map(row=>row.id));
-    const notes=turns.flatMap(row=>s.records[row.id]?.notes||[]);
-    const priority=notes.filter(n=>sourceIds.has(n.source) && n.mode==='event' &&
-        ['行动','发言'].includes(n.kind) && s.visible(n.id,c.name1)).map(note=>({note,score:1}));
-    const found=references(s,c.name1,direction,Infinity,priority);
-    const prompt=[last?.user && last.name===c.name1?last.text:'',direction].filter(Boolean).join(' ');
+    const turns=exchangeRows(s.rows);
+    const last=turns.at(-1);
+    const prompt=[last?.user && last.name===c.name1?readerText(spokenInput(last.text,last.name,c.name1)):'',direction].filter(Boolean).join(' ');
+    const found=sceneReferences(s,c.name1,prompt);
     const situation=characterSituation(s,c.name1,prompt,{other:c.name2,material:found,precise:focusedAnswer(prompt)||asksSource(prompt)||asksVerbatim(prompt)});
-    const refs=found.refs.filter(r=>!inward(r) && r.kind!=='判断'),partial=found.partial;
-    const frame=writingFrame(s.rows,c.name1,c.name2);
+    const view=currentScene(s,c.name1,c.name1,c.name2,Infinity,direction,found);
+    const transfers=view.filter(r=>r.holder && r.floor===last?.index);
+    const refs=found.refs.filter(r=>!inward(r) && r.kind!=='判断' &&
+        (asksPast(direction) || !displacedByTransfer(s.entry?.(r.id)?.note,transfers,r.floor))),partial=found.partial;
+    const frame=writingFrame(s.rows,c.name1,c.name2,fields.mesExamples,Infinity,s.voiceRevision);
     // The player may also write omniscient third-person prose. Use only verified
     // spans even for player-authored history; preserve the actual speaking order.
-    const floors=new Set(s.rows.slice(-8).map(row=>row.index+1));
+    const floors=new Set(s.rows.slice(-8).map(row=>row.index));
     const recent=refs.filter(r=>floors.has(r.floor)).sort((a,b)=>a.floor-b.floor).map(r=>r.floor);
-    const afterFloors=turns.map(r=>r.index+1);
-    const own=turns.find(row=>row.user && row.name===c.name1);
-    // Short, standalone player dialogue can have no ledger entry (also in
-    // existing chats). Never copy a mixed narrative or infer a listener.
-    if (own && s.mayUseOwnLine?.(own.id)) {
-        const line=ownTurnUtterance(own);
-        const start=line?own.text.lastIndexOf(line):-1;
-        const covered=notes.some(n=>n.source===own.id && (!Number.isInteger(n.quoteStart) ||
-            (n.quoteStart<start+line.length && start<n.quoteStart+n.quote.length)));
-        if (line && line.length<=240 && !covered && readerText(own.text)===own.text) {
-            refs.unshift({kind:'发言',mode:'event',floor:own.index+1,author:own.name,speaker:own.name,
-                start,whole:true,quote:line,knowledge:'说者声称'});
+    const afterFloors=turns.map(r=>r.index);
+    const immediate=[...view,
+        ...immediateScene(s,c.name1,c.name1,c.name2,Infinity,direction).filter(r=>!afterFloors.includes(r.floor))];
+    for(const item of immediate.reverse()) {
+        if(!refs.some(r=>r.floor===item.floor && r.start===item.start && r.quote===item.quote)) {
+            refs.unshift(afterFloors.includes(item.floor)?item:{...item,historical:true});
         }
     }
     // Spend the existing material budget on the end of the exchange first.
     const leadIds=new Set(situation.routes.map(route=>route.id));
     refs.sort((a,b)=>Number(afterFloors.includes(b.floor))-Number(afterFloors.includes(a.floor)) ||
         Number(leadIds.has(b.id))-Number(leadIds.has(a.id)));
-    const words=(s)=>new Set(s.match(/[\p{Script=Han}]{2,}|[a-z]{3,}/giu)?.flatMap(w=>w.length<3?[w]:Array.from(w.slice(1),(_,i)=>w.slice(i,i+2)))||[]);
-    const query=words([direction,...refs.slice(0,6).map(n=>n.statement||n.quote)].join(' '));
-    const ranked=world.map(entry=>{
-        const text=String(entry.text||'');
-        const relevance=line=>[...words(line)].filter(w=>query.has(w)).length;
-        const score=relevance(text);
-        return {entry:{...entry,text},score};
-    }).sort((a,b)=>b.score-a.score).map(r=>r.entry);
-    const {inquiry,expression}=situation;
-    const packet={...(inquiry?{inquiry}:{}),...(expression?{expression}:{}),exchangeTurns:turns.map(row=>({floor:row.index+1,author:row.name,role:row.user?'玩家':'角色'})),afterFloors,recent,current:refs.map(({id,...reference})=>reference),partial,memory:[],player:c.name1,character:c.name2,actor:c.name1,
-        addressing:frame.playerVoice || undefined,playerWriting:{owner:c.name1,narration:frame.pov,...(frame.pov==='third' && frame.playerSubject ? {subject:frame.playerSubject} : {}),samples:playerSamples(s,c.name1)},persona:excerpt(readerText(fields.persona),2400),
-        authorReference:{owner:c.name2,character:sharedCardFields(fields,c.name2),voice:excerpt(readerText(fields.personality),900),
+    const mostRecent=[...turns].reverse().slice(0,3);
+    const heads=mostRecent.flatMap(row=>{
+        const here=refs.filter(r=>r.floor===row.index);
+        return [here.findLast(r=>r.kind==='发言' && /[？?]|还是|你选/u.test(r.quote||'')),
+            here.findLast(r=>r.kind==='发言'),here.findLast(r=>['行动','物品','事项','抉择'].includes(r.kind)),here[0]].filter(Boolean);
+    });
+    const recalled=immediate.filter(r=>!afterFloors.includes(r.floor));
+    heads.splice(Math.min(heads.length,3),0,...refs.filter(r=>recalled.some(old=>old.floor===r.floor && old.start===r.start)).slice(0,3));
+    // An explicit recall or question needs its most relevant older answer
+    // before expendable recent filler when the mobile budget is tight.
+    const latestMaterial=refs.filter(n=>n.floor===last?.index).map(n=>n.quote||n.gist||'').join(' ');
+    const request=[prompt,latestMaterial].join(' ');
+    const tracing=/最初|后来怎么|怎么改过|变迁|沿革|演变|originally|how (?:it|that) changed/iu.test(request);
+    let requestedHistory=[];
+    if (/[？?]|最初|先前|后来|起初|从前|开场|当时|回顾|回忆/u.test(request)) {
+        const old=refs.filter(r=>r.floor<turns[0]?.index && r.id);
+        const topical=s.select(c.name1,request,Infinity,12).filter(hit=>hit.score>0).map(hit=>old.find(n=>n.id===hit.note.id)).filter(Boolean);
+        requestedHistory=topical.slice(0,4);
+        heads.splice(Math.min(1,heads.length),0,...requestedHistory);
+    }
+    if (tracing) {
+        const stages=refs.filter(r=>r.kind==='事项' && r.id).sort((a,b)=>a.floor-b.floor || a.start-b.start);
+        const primary=refs.find(r=>r.kind==='事项' && r.id);
+        const topic=primary && s.entry(primary.id)?.note.topic;
+        const relevant=stages.filter(r=>s.entry(r.id)?.note.topic===topic);
+        const revisions=relevant.filter(r=>['改期','改口'].includes(s.entry(r.id)?.note.phase));
+        const currentItem=refs.find(r=>r.kind==='物品' && !r.historical && topic?.includes(r.subject));
+        const recalledSpans=refs.filter(r=>r.historical && !r.id && recalled.some(v=>v.floor===r.floor && v.start===r.start));
+        const timeline=[...recalledSpans,relevant[0],...revisions.slice(-3),currentItem,relevant.at(-1)].filter(Boolean);
+        heads.unshift(...timeline.slice(0,7));
+    }
+    const pair=turns.slice(-2).reverse().flatMap(row=>{
+        const available=refs.filter(r=>r.floor===row.index && !r.historical);
+        const first=available.find(r=>r.currentChange || r.impact==='后续选择') ||
+            available.findLast(r=>r.kind==='发言') || available.at(-1);
+        return first?[first]:[];
+    });
+    // When the last actual floor asks about past events, an unrelated long
+    // reply *before* that question must not consume the space for its answer.
+    // After a character reply, the newest answered pair still leads together.
+    if (last?.user && pair[0]?.floor===last.index && requestedHistory.length) {
+        pair.splice(1,0,...requestedHistory);
+    }
+    refs.splice(0,refs.length,...new Set([...pair,...heads,...refs]));
+    const query=[direction,...refs.slice(0,10).map(n=>n.quote||n.gist||n.statement)].filter(Boolean).join(' ').slice(0,4200);
+    const travel=routeQuestion([direction,latestMaterial,prompt].join(' '));
+    const places=travel?currentTravel(s.spatialEvidence?.(c.name1,query,Infinity)||[],
+        immediateScene(s,c.name1,c.name1,c.name2,Infinity,direction)):[];
+    const cast=s.castEvidence?.(c.name1,query,Infinity,3)||[];
+    const trip=travel?itinerary(places,c.name1,[direction,prompt,latestMaterial].join(' ')):null;
+    const books=typeof world==='function'?await world({viewer:c.name1,player:c.name1,character:c.name2,query}):world;
+    const ranked=rankCandidateLore(books,query);
+    const {inquiry}=situation;
+    const thoughts=currentThoughts(s,c.name1);
+    const expression=[situation.expression,...thoughts.map(n=>'第'+n.floor+'楼'+c.name1+'自己的心声：'+n.quote)].filter(Boolean).join('\n');
+    const current=refs.map(({id,...reference})=>{
+        if (tracing && reference.kind==='事项' && reference.quote && id) {
+            const {phase,topic}=s.entry(id).note;
+            delete reference.statement;
+            Object.assign(reference,{phase,topic});
+        }
+        return reference;
+    });
+    const packet={...(inquiry?{inquiry}:{}),...(expression?{expression}:{}),exchangeTurns:turns.map(row=>({floor:row.index,author:row.name,role:row.user?'玩家':'角色'})),afterFloors,recent,current,partial,memory:[],player:c.name1,character:c.name2,actor:c.name1,
+        ...(travel?{travel:true,geography:places.slice(0,7).map(({id,statusId,...r})=>r),...(trip?{itinerary:trip}:{})}:{}),
+        ...(cast.length?{scenePeople:cast.map(({id,source,...r})=>r)}:{}),
+        addressing:frame.playerVoice || undefined,playerWriting:{owner:c.name1,narration:frame.pov,...(frame.pov==='third' && frame.playerSubject ? {subject:frame.playerSubject} : {}),samples:playerSamples(s,c.name1)},persona:playerProfile(fields,c.name1,c.name2,query),
+        authorReference:{owner:c.name2,character:sharedCardFields(fields,c.name2),voice:'',
             setting:'',example:'',world:ranked},
         knowledge:'只从本视角证据采用旧事。沿用玩家自己的口吻，根据其可见的关系和态度变化接话。角色卡口吻属于该角色。'+[sharingGuidance([],found.refs),accountGuidance(prompt)].filter(Boolean).join(' ')};
-    return fitCandidate(c,packet);
+    const fitted=await fitCandidate(c,packet,tracing);
+    // Keep the evidence fence off the wire. A background commit is harmless
+    // unless it closes a selected state or restricts one of these excerpts.
+    const selected=refs.filter(r=>r.id && fitted.current.some(n=>n.floor===r.floor && n.start===r.start && n.kind===r.kind));
+    const transient=immediate.filter(r=>!r.id && fitted.current.some(n=>n.floor===r.floor && n.start===r.start && n.quote===r.quote));
+    const extra=[...places.filter(r=>fitted.geography?.some(n=>n.floor===r.floor && n.quote===r.quote)),...cast.filter(r=>fitted.scenePeople?.some(n=>n.floor===r.floor && n.quote===r.quote))];
+    Object.defineProperty(fitted,'traceRows',{value:[...extra,...selected,...(fitted.expression?thoughts:[]),...transient.map(r=>fitted.current.find(n=>n.floor===r.floor && n.start===r.start && n.quote===r.quote)),
+        ...fitted.playerWriting.samples.map(n=>({floor:n.floor,quote:n.text,reason:'玩家已发送的文风样本'}))]});
+    Object.defineProperty(fitted,'stillVisible',{value:live=>{
+        if (extra.some(r=>(r.id && !live.visible(r.id,c.name1)) || (r.statusId && !live.visible(r.statusId,c.name1)))) return false;
+        if (fitted.geography?.length && live.revision!==s.revision) {
+            const now=currentTravel(live.spatialEvidence?.(c.name1,query,Infinity)||[],immediateScene(live,c.name1,c.name1,c.name2,Infinity,direction));
+            if (fitted.geography.some(a=>!now.some(b=>a.floor===b.floor && a.subject===b.subject && a.quote===b.quote &&
+                a.status===b.status && a.access===b.access && a.statusQuote===b.statusQuote))) return false;
+        }
+        if(selected.some(r=>!live.visible(r.id,c.name1) || (r.mode==='state' && !r.historical && !live.currentAt(r.id,c.name1,Infinity)))) return false;
+        const now=immediateScene(live,c.name1,c.name1,c.name2,Infinity,direction);
+        return transient.every(t=>now.some(n=>n.floor===t.floor && n.start===t.start && n.quote===t.quote));
+    }});
+    return fitted;
 }
 
 
 
-async function fitCandidate(c,packet) {
+async function fitCandidate(c,packet,tracing=false) {
     // Budget the material before adding the candidate/review instructions.
     // Count locally with a conservative byte ceiling before asking the host tokenizer.
-    const cap=Math.min(c.getTokenCountAsync?4000:1800,Math.max(128,Math.floor((Number(c.maxContext)||8192)/3)));
+    const cap=Math.min(c.getTokenCountAsync || tracing?4000:1800,Math.max(128,Math.floor((Number(c.maxContext)||8192)/3)));
     const ref=packet.authorReference;
     // Tokenization can cross the mobile WebView bridge. After an over-budget
     // measurement, wait until enough bytes have been dropped to try again.
@@ -388,17 +751,30 @@ async function fitCandidate(c,packet) {
         } else if (ref.world.length>1) {ref.world.pop();packet.partial=true;}
         else if (ref.world[0]?.text.length>90) {
             ref.world[0].text=excerpt(ref.world[0].text,80);packet.partial=true;
-        } else if (packet.current.length>2) {
+        } else if (tracing && packet.scenePeople?.length) {delete packet.scenePeople;packet.partial=true;}
+        else if (packet.scenePeople?.length>1) {packet.scenePeople.pop();packet.partial=true;}
+        else if (packet.geography?.length>3) {packet.geography.pop();delete packet.itinerary;packet.partial=true;}
+        else if (packet.current.length>2) {
             packet.partial=true;
-            packet.current.splice(Math.ceil(packet.current.length/2));
+            packet.current.pop();
             packet.recent=packet.recent.filter(f=>packet.current.some(r=>r.floor===f));
         } else if (packet.inquiry) {delete packet.inquiry;packet.partial=true;}
         else if (ref.world.length) {ref.world=[];packet.partial=true;}
         else if (packet.expression) {delete packet.expression;packet.partial=true;}
         else if (packet.playerWriting.samples.length) packet.playerWriting.samples.pop();
         else if (ref.voice) ref.voice='';
+        else if (packet.scenePeople?.length) {delete packet.scenePeople;packet.partial=true;}
+        else if (packet.geography?.length>1) {packet.geography.pop();delete packet.itinerary;packet.partial=true;}
+        else if (packet.current.some(n=>n.kind==='发言' && n.quote && (n.statement || n.value))) {
+            // The draft and review transmit a witnessed utterance just once.
+            // Fit the same content here before dropping either side of the pair.
+            for (const n of packet.current) if (n.kind==='发言' && n.quote) {delete n.statement;delete n.value;}
+        }
+        else if (packet.knowledge) {delete packet.knowledge;packet.partial=true;}
+        else if (packet.addressing && packet.playerWriting?.narration) {delete packet.addressing;packet.partial=true;}
         else if (packet.current.length) {packet.current.pop();packet.recent=packet.recent.filter(f=>packet.current.some(r=>r.floor===f));packet.partial=true;}
         else if (packet.persona || ref.character || ref.setting) {packet.persona='';ref.character='';ref.setting='';packet.partial=true;}
+        else if (packet.geography?.length) {delete packet.geography;delete packet.itinerary;packet.partial=true;}
         else throw Error('当前上下文预算过小，放不下候选的基本视角材料。');
     }
     return packet;

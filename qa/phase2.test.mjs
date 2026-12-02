@@ -14,13 +14,12 @@ test('world annotations, empty turn, audience switch and stale transaction',()=>
     const {ctx,store,view}=setup('芦青');
     const active=view.begin(), secret={comment:'[叙笺知情：芦青|阿苇]',position:1};
     assert.ok(active.accept(secret,'私钥'));assert.ok(active.accept({position:0},'站钟'));
-    active.commit();assert.deepEqual(view.lore().map(x=>x.text),['站钟']);
-    view.begin(true).commit();assert.equal(view.lore().length,1);
-    view.updated(ctx.chat.length);assert.equal(view.lore().length,1);
-    view.updated(2);assert.deepEqual(view.lore(),[]);
+    active.commit();
+    view.begin(true).commit();
+    view.updated(ctx.chat.length);view.updated(2);
     const edited=view.begin();view.invalidate();assert.throws(()=>edited.commit());
     const changed=view.begin();store.current().focus='小禾';assert.throws(()=>changed.project([],null));
-    const empty=view.begin();empty.commit();assert.deepEqual(view.lore(),[]);
+    const empty=view.begin();empty.commit();assert.equal(view.trace().viewer,'小禾');
     assert.equal(allowedLore({comment:'[叙笺知情:芦青'},'芦青'),false);
     assert.equal(allowedLore({comment:'[叙笺知情:芦青〔站长〕]'},'芦青'),false);
 });
@@ -38,14 +37,14 @@ test('verified past turns strip reasoning and stale quotes; only explicitly subm
     ctx.chat.push({is_user:true,name:'小禾',mes:'刚刚明确提出的问题',extra:{}});store.reconcile(ctx.chat.length-1);
     assert.match(JSON.stringify(active.project(ctx.chat,ctx.chat.at(-1))),/刚刚明确提出的问题/);
 });
-test('candidate never rescans a world book and fits even when the host tokenizer is unavailable',async()=>{
+test('candidate omits unrelated book material and fits when the host tokenizer is unavailable',async()=>{
     const {ctx,store}=setup();
     ctx.getWorldInfoPrompt=()=>{throw Error('rescan');};
     ctx.getCharacterCardFields=()=>({personality:'先报时，再答事。',description:'长篇资料。'.repeat(400)});
     const worlds=Array.from({length:24},(_,i)=>({position:0,text:'站钟。'.repeat(65)+i}));
     const packet=await candidateContext(ctx,store.snapshot(),false,'铜钥匙',worlds);
     assert.ok(new TextEncoder().encode(JSON.stringify(packet)).length<=1800);
-    assert.equal(packet.authorReference.voice,'先报时，再答事。');
+    assert.equal(packet.authorReference.voice,'');assert.deepEqual(packet.authorReference.world,[]);
     assert.ok(packet.current.some(n=>n.quote.includes('铜钥匙')));
 });
 

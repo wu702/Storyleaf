@@ -44,7 +44,10 @@ export function parseModelReply(c,reply,field) {
     return field ? batchAnswer(text,field) : jsonAnswer(text);
 }
 
-export async function requestJSON(c,system,data,budget) {
+export async function requestJSON(c,system,data,budget,onUsage) {
     const request={systemPrompt:system,prompt:JSON.stringify(data),responseLength:budget,trimNames:false};
-    return parseModelReply(c,await (c.generateRawData ? c.generateRawData(request) : c.generateRaw(request)));
+    let reply;
+    try {reply=await (c.generateRawData ? c.generateRawData(request) : c.generateRaw(request));}
+    finally {onUsage?.(reply?.usage??reply?.usageMetadata);}
+    return parseModelReply(c,reply);
 }

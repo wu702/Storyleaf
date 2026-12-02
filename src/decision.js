@@ -4,6 +4,7 @@ import {innerLife,focusedAnswer} from './interior.js';
 
 const facets=new Map([
     ['原则','取舍依据'],['性格','取舍依据'],['禁忌','取舍依据'],['职责','取舍依据'],
+    ['喜好','当下偏好'],['厌恶','当下偏好'],['习惯','处事习惯'],
     ['意图','眼下打算'],['抉择','眼下打算'],['约定','尚待兑现'],['关系','对眼前的人'],['态度','对眼前的人'],
     ['经历','亲身经历'],['判断','尚待证实'],
 ]);
@@ -99,7 +100,7 @@ export function responseFrame(s,actor,question,refs,{before=Infinity,other='',pr
     const feelings=innerLife(s,actor,question,refs,{before,other});
     const latest=s.rows.findLast(row=>row.index<before);
     if (!latest || !s.decisions) return feelings;
-    const recent=refs.filter(r=>r.floor>=latest.index && !['情绪','心事','判断'].includes(r.kind));
+    const recent=refs.filter(r=>r.floor>=latest.index-1 && !['情绪','心事','判断'].includes(r.kind));
     const scene=[question,...recent.map(r=>r.quote||r.gist||'')].join(' ').slice(-1600);
     const keys=sceneTerms(scene.replaceAll(actor,' ').replaceAll(other||actor,' '));
     const options=new Map();
@@ -113,8 +114,8 @@ export function responseFrame(s,actor,question,refs,{before=Infinity,other='',pr
             && /回来|回到|走进|进门|碰面|见面|碰见|再见到|returns?|walks? in/iu.test(question);
         const facet=notify?'想主动说的事':personal?'自己的安排':decisionFacet(n);
         if (facet==='后来得知' && !n.revises) continue;
-        const floor=s.lookup(n.source)?.index+1;
-        if (!floor) continue;
+        const floor=s.lookup(n.source)?.index;
+        if (!Number.isInteger(floor)) continue;
         const directed=facet==='对眼前的人' || facet==='尚待兑现';
         if (directed && n.target && n.target!==other && !question.includes(n.target)) continue;
         const relevance=hits(keys,[n.matter,n.slot,n.value,n.condition].filter(Boolean).join(' '))+(mentionsMatter(n.matter,scene)?2:0);
@@ -127,7 +128,7 @@ export function responseFrame(s,actor,question,refs,{before=Infinity,other='',pr
     }
     const emotions=feelings.filter(x=>x.label!=='影响表达的经历');
     const currentEvidence=refs.filter(r=>r.kind==='行动' && r.subject===actor && r.knowledge==='直接见闻' &&
-        r.floor>=latest.index-2 && r.quote && hits(keys,r.quote.replaceAll(actor,' '))>0)
+        r.floor>=latest.index-3 && r.quote && hits(keys,r.quote.replaceAll(actor,' '))>0)
         .sort((a,b)=>b.floor-a.floor)[0];
     if (currentEvidence && (options.has('尚待证实') || options.has('后来得知'))) {
         const n=s.entry(currentEvidence.id)?.note;

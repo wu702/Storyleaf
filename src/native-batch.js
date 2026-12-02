@@ -1,4 +1,9 @@
-import {readerText,readerMessages} from './author.js';
+import {hostUI,uiText} from './i18n.js';
+import {readerMessages} from './author.js';
+import {normalizeCandidateReview} from './candidate-review.js';
+import {yaml} from '/lib.js';
+import {wireSourceLabels} from './evidence.js';
+import {activeSources,applyTaskTransport,clearTaskStops,scopedSettings} from './preset-scope.js';
 import * as completion from '/scripts/openai.js';
 import {parseModelReply} from './model.js';
 import {accountStorage} from '/scripts/util/AccountStorage.js';
@@ -7,14 +12,15 @@ import {Popup} from '/scripts/popup.js';
 
 // Host-approved proxy destinations are stored per account and URL. The
 // headless assembler produces a payload without running the interactive sender.
-async function confirmProxy(url) {
+export async function confirmProxy(url,context) {
     if (!url) return;
     const target=new URL(url);
     const key='Proxy_SkipConfirm_'+getStringHash(url);
     if (accountStorage.getItem(key)==='true') return;
     const message=document.createElement('p');
-    message.textContent='本批将通过酒馆预设的反向代理发送请求：'+target.href;
-    if (!await Popup.show.confirm('连接到代理',message)) throw Error('代理连接已取消');
+    const locale=hostUI(context);
+    message.textContent=uiText(locale,'本批将通过酒馆预设的反向代理发送请求：{url}',{url:target.href});
+    if (!await Popup.show.confirm(uiText(locale,'连接到代理'),message)) throw Error('代理连接已取消');
     accountStorage.setItem(key,'true');
 }
 
@@ -36,6 +42,38 @@ function visibleHistory(data) {
     return Array.from(floors).sort(([a],[b])=>a-b).map(([,row])=>({
         role:row.name===data.player?'user':'assistant',name:row.name,content:[...row.parts].join('\n'),
     }));
+}
+
+// The preset's stock main instruction is expanded by the host for the
+// character. In a player batch the same slot has a different writing task.
+function candidateRole(data) {
+    return Array.isArray(data.cards)?'本轮只核对'+data.player+'的候选草稿，按审卡任务逐张给出判断。':
+        '本轮为玩家'+data.player+'起草下一次可选回应。行动者是'+data.player+'，'+data.character+'是对话中的另一方。';
+}
+function candidateRoles(messages,data,role) {
+    const native="Write "+data.character+"'s next reply in a fictional chat between "+data.character+' and '+data.player+'.';
+    let found=false;
+    const scoped=readerMessages(messages).map(m=>{
+        if (m.role!=='system' || typeof m.content!=='string' || !m.content.includes(native)) return m;
+        const lines=m.content.split('\n').map(line=>{
+            if (line.trim()!==native) return line;
+            found=true;return role;
+        });
+        return {...m,content:lines.join('\n')};
+    });
+    return found?scoped:[{role:'system',content:role},...scoped];
+}
+
+const currentOrder=()=>completion.promptManager?.getPromptOrderForCharacter(completion.promptManager.activeCharacter)||[];
+// Read the same raw overrides as the two supported hosts. The draft's private
+// assembler expands permitted macros against the selected player's evidence.
+function cardOverrides(c) {
+    const card=c.characters?.[c.characterId]?.data||{}, prefs=c.powerUserSettings||{};
+    return {system:prefs.prefer_character_prompt?(c.chatMetadata?.system_prompt||card.system_prompt||''):'',
+        jailbreak:prefs.prefer_character_jailbreak?(card.post_history_instructions||''):''};
+}
+export function currentPresetSources(c,type) {
+    return c.mainApi==='openai'?activeSources(c.chatCompletionSettings,currentOrder(),type,cardOverrides(c)):[];
 }
 
 async function desktopScope(c) {
@@ -60,46 +98,72 @@ async function desktopScope(c) {
     } catch(e) {frame.remove();throw e;}
 }
 
-export function startCandidateBatch(c,onRequest) {
+function capturePreset(c) {
     if (c.mainApi!=='openai') throw Error('原生预设组装需要 Chat Completions 连接');
-    const settings=structuredClone(c.chatCompletionSettings);
-    const active=completion.promptManager.activeCharacter;
-    const order=structuredClone(completion.promptManager.getPromptOrderForCharacter(active));
+    const settings=applyTaskTransport(structuredClone(c.chatCompletionSettings),yaml);
+    const order=structuredClone(currentOrder());
     const dummy=completion.promptManager.configuration.promptOrder.dummyId;
-    settings.prompt_order=[{character_id:dummy,order}];
-    const card=c.characters?.[c.characterId]?.data || {};
+    const scope={player:c.name1,character:c.name2,overrides:cardOverrides(c)};
+    const draftSettings=scopedSettings(settings,order,dummy,scope,false);
+    const reviewSettings=scopedSettings(settings,order,dummy,scope,true);
     const formatting={};
-    for (const key of ['experimental_macro_engine','collapse_newlines','pin_examples','persona_description_position',
+    for (const key of ['experimental_macro_engine','collapse_newlines','pin_examples','persona_description_position','persona_description_depth','persona_description_role',
         'prefer_character_prompt','prefer_character_jailbreak','context','instruct','sysprompt','reasoning']){
         if (c.powerUserSettings?.[key]!==undefined) formatting[key]=structuredClone(c.powerUserSettings[key]);
     }
-    const overrides={
-        systemPromptOverride:readerText(c.powerUserSettings?.prefer_character_prompt ? c.chatMetadata?.system_prompt || card.system_prompt : ''),
-        jailbreakPromptOverride:readerText(c.powerUserSettings?.prefer_character_jailbreak ? card.post_history_instructions : ''),
-    };
     const hasHistory=order.some(e=>e.enabled && e.identifier==='chatHistory' &&
         completion.promptManager.shouldTrigger(completion.promptManager.getPromptById(e.identifier),'normal'));
     const connection=completion.getChatCompletionModel(settings);
+    return {draftSettings,reviewSettings,formatting,hasHistory,connection};
+}
+export function startCandidateBatch(c,onRequest,presetSnapshot=capturePreset(c)) {
+    const {draftSettings,reviewSettings,formatting,hasHistory,connection}=presetSnapshot;
+    const enabled=new Set(draftSettings.prompt_order[0].order.filter(row=>row.enabled).map(row=>row.identifier));
+    const overrides={systemPromptOverride:'',jailbreakPromptOverride:''};
     const mobile=typeof completion.assembleOpenAIChatCompletionPrompt==='function';
     let scope;
     const stop=new AbortController();
     const onStop=()=>stop.abort();
     c.eventSource.on(c.eventTypes.GENERATION_STOPPED,onStop);
     return {
+        presetSnapshot,
         cancel:onStop,
         async ask(system,data,budget,guard,retryFormat=true,retryFit=true) {
+            const review=Array.isArray(data.cards);
+            const taskSettings=review?reviewSettings:draftSettings;
             const history=visibleHistory(data);
-            const material=JSON.stringify(data);
-            const inputs={...overrides,name2:data.character,charDescription:data.authorReference?.character||'',
-                charPersonality:'',scenario:'',worldInfoBefore:'',worldInfoAfter:'',extensionPrompts:{},messageExamples:[],
-                messages:[...history,{role:'user',content:material}].reverse(),type:'normal',allowToolCalls:false,
+            const packet={...data};
+            const relevantWorld=(data.authorReference?.world||[]).filter(w=>w.position===4?hasHistory:
+                enabled.has(w.position===1?'worldInfoAfter':'worldInfoBefore')).sort((a,b)=>(a.order??100)-(b.order??100));
+            const world=review?[]:relevantWorld;
+            const character=(!review && enabled.has('charDescription'))?data.authorReference?.character||'':'';
+            const personaPosition=formatting.persona_description_position??0;
+            const persona=(!review && personaPosition===0 && enabled.has('personaDescription'))?data.persona||'':'';
+            const extensionPrompts={};
+            const addDepth=(key,value,depth,role)=>{extensionPrompts[key]={value,depth:depth??4,role:role??0,position:1,scan:false};};
+            if (review) {
+                if (data.authorReference) packet.authorReference={...data.authorReference,
+                    character:enabled.has('charDescription')?data.authorReference.character:'',world:relevantWorld};
+                if (personaPosition===9 || (personaPosition===0 && !enabled.has('personaDescription')) ||
+                    (personaPosition===4 && !hasHistory)) delete packet.persona;
+            } else {
+                // Hand the facts to their native slots once. A disabled marker
+                // must not be resurrected by a copy inside the user's JSON.
+                delete packet.authorReference;
+                if (personaPosition===0 || personaPosition===4 || personaPosition===9) delete packet.persona;
+                if (personaPosition===4 && data.persona && hasHistory) addDepth('storyleaf_persona',data.persona,
+                    formatting.persona_description_depth,formatting.persona_description_role);
+                world.filter(w=>w.position===4 && hasHistory).forEach((w,i)=>addDepth('storyleaf_world_'+i,w.text,w.depth,w.role));
+            }
+            const material=JSON.stringify(packet);
+            const worldAt=position=>world.filter(w=>(w.position??0)===position).map(w=>w.text).join('\n');
+            const inputs={...overrides,name2:data.character,charDescription:character,
+                charPersonality:'',scenario:'',worldInfoBefore:enabled.has('worldInfoBefore')?worldAt(0):'',
+                worldInfoAfter:enabled.has('worldInfoAfter')?worldAt(1):'',extensionPrompts,messageExamples:[],
+                messages:[{role:'user',content:material}],type:'normal',allowToolCalls:false,
                 quietPrompt:hasHistory?system:system+'\n'+material};
-            const config={...settings,openai_max_tokens:Math.min(budget,settings.openai_max_tokens||budget),
-                stream_openai:false,n:1,function_calling:false};
-            const world=data.authorReference?.world || [];
-            inputs.worldInfoBefore=world.filter(w=>w.position===0).map(w=>w.text).join('\n');
-            inputs.worldInfoAfter=world.filter(w=>w.position===1).map(w=>w.text).join('\n');
-            const spec={settings:config,model:connection,inputs,history,formatting,player:data.player,character:data.character,persona:data.persona||''};
+            const config={...taskSettings,openai_max_tokens:Math.min(budget,taskSettings.openai_max_tokens||budget)};
+            const spec={settings:config,model:connection,inputs,history,formatting,player:data.player,character:data.character,persona};
             let dto;
             if (mobile) {
                 const {MacroEnvBuilder}=await import('/scripts/macros/engine/MacroEnvBuilder.js');
@@ -117,10 +181,13 @@ export function startCandidateBatch(c,onRequest) {
                 dto=assembly.chatCompletionPayload;
             } else {
                 scope ??= desktopScope(c);
-                await confirmProxy(config.reverse_proxy);
+                await confirmProxy(config.reverse_proxy,c);
                 dto=await (await scope).assemble(spec);
             }
             guard();
+            clearTaskStops(dto);
+            const role=candidateRole(data);
+            dto.messages=candidateRoles(dto.messages||[],data,role);
             const contains=value=>dto.messages?.some(m=>typeof m.content==='string' && m.content.includes(value));
             if (!contains(material) || !contains(system.split('\n')[0])) {
                 // The host reserves its completion budget before placing history.
@@ -133,12 +200,17 @@ export function startCandidateBatch(c,onRequest) {
                 const missing=[!contains(material) && '素材',!contains(system.split('\n')[0]) && '任务提示'].filter(Boolean);
                 throw Error('原生预设组装时缺少'+missing.join('和')+'，请检查预设及上下文预算');
             }
-            dto.messages=readerMessages(dto.messages);
-            await confirmProxy(dto.reverse_proxy);
+            await confirmProxy(dto.reverse_proxy,c);
             guard();
-            const field=Array.isArray(data.cards)?'decisions':'cards';
-            const phase=field==='decisions'?'审卡':data.repair?'补写':'候选';
-            const finished=onRequest?.(phase+(retryFormat?'':'格式重试'));
+            const field=review?'decisions':'cards';
+            const phase=field==='decisions'?'审卡':data.repair?'补写':'起草';
+            const sources=activeSources(config,config.prompt_order[0].order);
+            for (const [text,source] of [[role,'叙笺 · 本轮身份'],[inputs.quietPrompt,'叙笺 · '+phase],
+                [material,'叙笺 · 本轮素材'],[inputs.charDescription,'角色卡 · 公开设定'],[spec.persona,'玩家设定 · 本轮取用'],
+                [inputs.worldInfoBefore,'世界书 · 本轮取用'],[inputs.worldInfoAfter,'世界书 · 本轮取用']]) {
+                if (text) sources.push({text,source});
+            }
+            const finished=onRequest?.(phase+(retryFormat?'':'格式重试'),data,dto.messages,wireSourceLabels(dto.messages,sources));
             let reply;
             try {
                 const response=await fetch('/api/backends/chat-completions/generate',{method:'POST',headers:c.getRequestHeaders(),
@@ -148,13 +220,15 @@ export function startCandidateBatch(c,onRequest) {
             } catch (error) {
                 if (!(error instanceof SyntaxError)) throw error;
                 throw Error('酒馆接口返回了无效的 JSON 响应（'+phase+'）');
-            } finally {finished?.();}
+            } finally {finished?.(reply?.usage??reply?.usageMetadata);}
             try {
-                return parseModelReply(c,reply,field);
+                const parsed=parseModelReply(c,reply,field);
+                return field==='decisions'?normalizeCandidateReview(parsed,data.cards,data.previousOptions,data):parsed;
             } catch(error) {
                 if (!(error instanceof SyntaxError) || !retryFormat) throw error;
                 guard();
-                return this.ask(system+'\n请重新输出唯一的 JSON 对象，包含 '+field+' 数组；字符串中的引号和换行按 JSON 转义。',data,budget,guard,false);
+                const needed=field==='decisions'?'每项必填非空 action、effect，sameAs 填 P/C 编号或空字符串。':'';
+                return this.ask(system+'\n请重新输出唯一的 JSON 对象，包含 '+field+' 数组；字符串中的引号和换行按 JSON 转义。'+needed,data,budget,guard,false);
             }
         },
         dispose() {stop.abort();c.eventSource.removeListener(c.eventTypes.GENERATION_STOPPED,onStop);scope?.then(s=>s.dispose(),()=>{});}

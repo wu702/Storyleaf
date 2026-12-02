@@ -22,7 +22,7 @@ export function innerLife(s,actor,question,refs,{before=Infinity,precise=false,o
     if (precise) return [];
     const privateNotes=s.interior?.(actor,before)||[];
     if (!privateNotes.length && !refs.some(r=>inward(r) || factors.has(r.kind))) return [];
-    const recent=refs.filter(r=>r.floor>=end.index && ['行动','地点','在场','发言','时间','物品'].includes(r.kind));
+    const recent=refs.filter(r=>r.floor>=end.index-1 && ['行动','地点','在场','发言','时间','物品'].includes(r.kind));
     const directKeys=words(question.replaceAll(actor,' ').replaceAll(other||actor,' '));
     const keys=words([question,...recent.map(r=>r.gist||r.statement||r.quote)].join(' ').slice(-1100));
     const currentPlace=refs.filter(r=>['地点','时间'].includes(r.kind));
@@ -52,13 +52,13 @@ export function innerLife(s,actor,question,refs,{before=Infinity,precise=false,o
         }
         if (topics.has(topic)) continue;
         topics.add(topic);
-        const changedPlace=(ownBreak && ownBreak.index>source.index) || currentPlace.some(r=>r.floor>source.index+1 && (r.kind==='时间'?sceneBreak.test(r.quote||''):r.mode==='state' && /搬到|转到|转场|离开|抵达|回到/u.test(r.quote||'')));
-        if (!shifted && !changedPlace && age<=4 && chosen.length<2) add('当下感受',n,source.index+1);
+        const changedPlace=(ownBreak && ownBreak.index>source.index) || currentPlace.some(r=>r.floor>source.index && (r.kind==='时间'?sceneBreak.test(r.quote||''):r.mode==='state' && /搬到|转到|转场|离开|抵达|回到/u.test(r.quote||'')));
+        if (!shifted && !changedPlace && age<=4 && chosen.length<2) add('当下感受',n,source.index);
         else if (score) old.push({n,source,score});
     }
     for (const group of [thoughts,old]) {
         const hit=group.sort((a,b)=>b.score-a.score || b.source.index-a.source.index)[0];
-        if (hit && chosen.length<3) add(group===thoughts?'仍在意的事':'被提起的往事',hit.n,hit.source.index+1);
+        if (hit && chosen.length<3) add(group===thoughts?'仍在意的事':'被提起的往事',hit.n,hit.source.index);
     }
     const context=[];
     for (const r of refs) {
@@ -75,7 +75,16 @@ export function innerLife(s,actor,question,refs,{before=Infinity,precise=false,o
     if (hit && chosen.length<4) add('影响表达的经历',hit.n,hit.floor);
     return chosen;
 }
-export function expressionGuide(entries,actor,depth='standard') {
+function previousView(s,n,actor,before) {
+    if (!n.revises || !['喜好','厌恶','禁忌','习惯','原则','态度','关系','性格','判断'].includes(n.kind) || !s?.visible(n.revises,actor,before)) return '';
+    const previous=s.entry(n.revises)?.note;
+    if (!previous || previous.subject!==n.subject || (previous.kind!==n.kind && (!n.matter || previous.matter!==n.matter)) ||
+        previous.target!==n.target || previous.value===n.value) return '';
+    const source=s.lookup(previous.source);
+    if (!source || source.index>=before) return '';
+    return '此前第'+source.index+'楼的'+previous.kind+'为「'+previous.value+'」，此后依本条更新';
+}
+export function expressionGuide(entries,actor,depth='standard',s,before=Infinity) {
     if (!entries.length) return '';
     const lines=[];
     let remaining=evidenceLimits[depth].characters;
@@ -89,6 +98,8 @@ export function expressionGuide(entries,actor,depth='standard') {
         if (fact.length>remaining) continue;
         const line=fact.length+expression.length<=remaining?fact+expression:fact;
         lines.push(line);remaining-=line.length+1;
+        const change=previousView(s,n,actor,before);
+        if (change && change.length<=remaining) {lines.push(change);remaining-=change.length+1;}
     }
     if (!lines.length) return '';
     return [actor+'此刻可用的表达依据：',...lines,

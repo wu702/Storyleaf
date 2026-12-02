@@ -1,8 +1,24 @@
-import {delegatedSpeaker,groundDelegatedAudience,witnessDisclosure,literalSpeech} from './attribution.js';
+import {witnessedTransfers} from './transfer.js';
+import {delegatedSpeaker,groundDelegatedAudience,witnessDisclosure,literalSpeech,playerDeclaration} from './attribution.js';
+import {stage} from './exchange.js';
 import {kinds,hash} from './state.js';
 import {completeUtterance} from './situation.js';
 import {dimensions,judgmentSlot,personalJudgment,profileKinds,relationshipKinds} from './journal.js';
+import {isOpenObligation,linkObligation,openReturnItem,proposedChange} from './obligations.js';
+import {spatialMetadata,spatialInstruction} from './geography.js';
+import {observedPlaces} from './spatial-observations.js';
+import {normalizeCast,castInstruction,literalCast} from './cast.js';
 
+const impacts=new Set(['后续选择','知情','边界','归属','未完事项','进度']);
+const routine=/^(?:你好|您好|早安|晚安|早上好|晚上好|点(?:了点|点)?头|挥(?:了挥)?手|转过身|笑了笑)[。！.!]?$/u;
+function keepEvidence(n) {
+    if (n.cast?.length || (n.spatial && (n.spatial.type!=='place' || n.mode==='state' || n.impact))) return true;
+    const plain=n.quote.replace(/^[“「"]|[”」"]$/gu,'').trim();
+    if (n.revises || n.phase || n.wordingBasis) return true;
+    if (n.kind==='行动' && n.knowledge==='直接见闻' && /亲眼(?:看见|看到|目睹)|亲手(?:发现|验明|查清)|saw for (?:my|her|him)self/iu.test(plain)) return true;
+    if (['地点','行动','发言'].includes(n.kind) && (routine.test(plain) || stage.test(plain))) return !!n.impact;
+    return !(['行动','地点'].includes(n.kind) && !n.impact && n.mode==='event' && !n.dependsOn.length);
+}
 const modes = ['state','event','end','correction'];
 const knowledgeKinds=['世界事实','直接见闻','当面转告','说者声称','猜测'];
 const journalKind=n=>personalJudgment(n) || n.kind==='抉择';
@@ -10,7 +26,7 @@ const offersChoice=/(?:还是|也可|也能|或是|或者|二选一|任选|由[^
 
 const sceneKinds=new Set(['时间','物品','在场','约定','职责','能力','行动']);
 const quotations=/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu;
-const witnessedHandoff=/(?:^|[。！？\n])\s*(我(?:在[^，。！？；\n]{1,14}[，,]\s*)?(?:亲眼)?(?:看见|看到|见到)([\p{L}〔〕]{1,12}?)(?:亲手)?从([\p{L}〔〕]{1,12}?)(?:手中|手里)(?:接回|接过|接下)了?([\p{L}\p{N}]{1,16}))(?=[，。！；,;\n]|$)/gu;
+
 function bounded(value, max) {
     if (typeof value !== 'string' || value.length > max) throw Error('记录字段超长或缺失');
     return value.trim();
@@ -42,19 +58,41 @@ function grounded(raw, sources, previous = [], collect = false) {
     const prior = new Set(previous.map(n => n.id));
     const seen = new Set();
     const notes=[], errors=[];
-    for (const r of raw.notes) {
+    // A single extraction covers both halves of an exchange. Resolve successive
+    // matter stages in story order even if the extractor starts with the reply.
+    const issueOrder=r=>{
+        const row=sources.find(s=>s.id===r?.source);
+        return [sources.indexOf(row),r?.quoteStart??row?.text.indexOf(r?.quote)??-1];
+    };
+    const issues=raw.notes.filter(r=>r?.kind==='事项').sort((a,b)=>{
+        const x=issueOrder(a),y=issueOrder(b);
+        return x[0]-y[0] || x[1]-y[1];
+    });
+    for (const r of [...raw.notes.filter(n=>n?.kind!=='事项'),...issues]) {
       try {
         const source = sources.find(s => s.id === r?.source);
         if (!source || !kinds.has(r.kind) || !modes.includes(r.mode)) throw Error('记录缺少来源或类型');
-        const requested = bounded(r.quote,300), quote=sourceQuote(source.text,requested,r.quoteStart), value = bounded(r.value,240), subject = bounded(r.subject,80);
+        const requested = bounded(r.quote,300), quote=sourceQuote(source.text,requested,r.quoteStart), value = bounded(r.value,240);
+        let subject=bounded(r.subject,80),target=bounded(r.target??'',100),condition=bounded(r.condition??'',200);
         if (!quote || !subject || !value) throw Error('记事引文与来源楼不符');
         if (source.user && /^(?:请)?(?:接写|续写|只写|只需写)(?:出)?[^“”「」。！？\n]{0,30}(?:回答|答复|台词|回应|对白|下一句(?:话)?|一个动作)[。.!！]?$/u.test(quote) &&
             /(?:^|[。！？\n]|[。！？][”」])\s*$/u.test(source.text.slice(0,r.quoteStart??source.text.indexOf(quote)))) throw Error('写作指令不能作为现场证据');
         if (!Array.isArray(r.known) || !r.known.length || !r.known.every(k => typeof k === 'string' && k.trim() && k.length <= 80)) throw Error('缺少知情范围');
         if (collect && r.known.includes('*')) throw Error('需要具体知情者');
-        const revises = bounded(r.revises ?? '',160);
-        if ((revises && (!prior.has(revises) || seen.has(revises))) || (['end','correction'].includes(r.mode) && !revises)) throw Error('被修订记录无效');
-        
+        let topic=bounded(r.topic??'',100), phase;
+        if (r.kind==='事项' && (!topic || !r.phase || r.mode!=='state')) throw Error('事项缺少稳定名称或当前阶段');
+        const impact=impacts.has(r.impact)?r.impact:undefined;
+        let revises = bounded(r.revises ?? '',160);
+        if ((revises && (!prior.has(revises) || (r.kind!=='事项' && seen.has(revises)))) || (['end','correction'].includes(r.mode) && !revises)) throw Error('被修订记录无效');
+        let issue;
+        if (r.kind==='事项') {
+            issue=linkObligation({subject,target,topic,condition,source:source.id,quote,quoteStart:r.quoteStart??source.text.indexOf(quote),
+                phase:r.phase,remaining:r.remaining},[...notes].reverse().concat(previous),revises);
+            ({subject,target,topic,phase}=issue);
+            condition=issue.condition||condition;
+            if (proposedChange(issue) || phase==='再次发起') revises='';
+        }
+
         const speaker = bounded(r.speaker ?? '',80);
         if (r.kind === '发言' && !speaker) throw Error('发言缺少说话人');
         if (collect && r.kind!=='发言' && subject===source.name && delegatedSpeaker(sources,source) &&
@@ -67,12 +105,11 @@ function grounded(raw, sources, previous = [], collect = false) {
         const standalone=collect && r.basis!=='累积' &&
             (r.knowledge==='直接见闻' || r.basis==='明示') &&
             (r.mode==='event' || r.basis==='明示' || expressedIntent || (r.kind==='判断' && revises));
-        const dependsOn=r.dependsOn ?? (standalone?(revises?[revises]:[]):previous.map(n=>n.id));
+        const dependsOn=r.dependsOn ?? (issue?[]:standalone?(revises?[revises]:[]):previous.map(n=>n.id));
         if (!Array.isArray(dependsOn) || dependsOn.length>48 || !dependsOn.every(id=>prior.has(id))) throw Error('依赖缺少证据');
         const parent=revises && previous.find(n=>n.id===revises && n.kind===r.kind && n.subject===subject);
-        const slot=bounded(r.slot??'',120) || (r.kind==='判断' && parent?parent.slot:'') ||
+        const slot=r.kind==='事项'?topic:bounded(r.slot??'',120) || (r.kind==='判断' && parent?parent.slot:'') ||
             (r.kind==='原则' && !r.matter?(parent?.slot||'原则/'+hash(value)):'');
-        const target=bounded(r.target??'',100), condition=bounded(r.condition??'',200);
         const matter=bounded(r.matter??'',100), dimension=bounded(r.dimension??'',12), permission=bounded(r.permission??'',160);
         const interior=r.kind==='情绪' || r.kind==='心事';
         if (r.kind==='判断') {
@@ -100,31 +137,52 @@ function grounded(raw, sources, previous = [], collect = false) {
         const basis=durable?r.basis:personal && r.mode==='event'?'行为':undefined;
         if (durable) {
             if ((!slot && !matter) || !['明示','累积'].includes(basis)) throw Error('长期变化缺少具体事项或依据');
+            if (r.knowledge==='猜测' || (speaker && speaker!==subject && ['说者声称','当面转告'].includes(r.knowledge))) throw Error('旁人的主张或猜测不能替本人定性');
+            if (basis==='明示' && /只此一次|仅此一次|就这一次|just (?:this |the )?once|only this once/iu.test(quote) &&
+                !/从今|往后|今后|以后|from now on|going forward/iu.test(quote)) throw Error('本次例外只记当楼行为');
             const otherFloor=previous.some(n=>dependsOn.includes(n.id) && n.source!==source.id &&
                 (!structured || (n.subject===subject && (!relation || n.target===target) &&
                     (n.matter===matter || (n.kind==='行动' && n.quote?.includes(matter))))));
             if (basis==='累积' && !otherFloor) throw Error('累积变化缺少其他楼的依据');
         }
         const revised=revises && previous.find(n=>n.id===revises);
+        // A change of position may use another dossier heading. Preserve the
+        // explicit predecessor and its witnesses; parallel conditions coexist.
+        const dispositions=['喜好','厌恶','习惯','禁忌','原则'];
+        const changedPosition=revised && dispositions.includes(r.kind) && dispositions.includes(revised.kind) &&
+            revised.subject===subject && (revised.target||'')===target && matter && matter===revised.matter &&
+            (revised.condition||'')===condition && basis==='明示';
         if (revised && (personal || personalJudgment(revised) || r.kind==='抉择' || revised.kind==='抉择') &&
+            !changedPosition &&
             (revised.kind!==r.kind || revised.subject!==subject || (revised.target||'')!==target ||
                 ((matter || revised.matter) && judgmentSlot(revised)!==judgmentSlot({...r,subject,target,dimension,matter,condition})))) {
             throw Error('替换改变了人物、事项或条件');
         }
-        const knowledge=r.kind==='发言' && (collect || r.knowledge) ? (r.knowledge==='当面转告' && target?'当面转告':'说者声称')
+        let knowledge=r.kind==='发言' && (collect || r.knowledge) ? (r.knowledge==='当面转告' && target?'当面转告':'说者声称')
             : (knowledgeKinds.includes(r.knowledge)?r.knowledge:undefined);
+        if (r.kind==='地点' || r.spatial) {
+            const start=r.quoteStart??source.text.indexOf(quote);
+            if ([...source.text.matchAll(quotations)].some(m=>m.index<=start && start+quote.length<=m.index+m[0].length) &&
+                !['猜测','当面转告'].includes(knowledge)) knowledge='说者声称';
+        }
         if (collect && knowledge==='猜测' && r.mode!=='event' && r.kind!=='判断') throw Error('猜测不能改变持续状态');
         const retention=['持续','淡化','普通'].includes(r.retention)?r.retention:undefined;
-        const initial={kind:r.kind,mode:r.mode,subject,target,speaker,condition,known:interior || r.kind==='判断'?[subject]:[...new Set(r.known)],value,quote,
+        const initial={...issue,...(topic?{topic}:{}),...(impact?{impact}:{}),kind:r.kind,mode:r.mode,subject,target,speaker,condition,known:interior || r.kind==='判断'?[subject]:[...new Set(r.known)],value,quote,
             ...(interior && typeof r.expression==='string' && r.expression.trim() && r.expression.length<=60 && quote.includes(r.expression)?{expression:r.expression}:{}),
             ...(basis?{basis}:{}),...(knowledge?{knowledge}:{}),...(retention?{retention}:{}),
             ...(matter?{matter}:{}),...(dimension?{dimension}:{}),...(permission?{permission}:{}),
             ...(r.kind==='发言' && ['措辞有用途','刻意记诵'].includes(r.wordingBasis)?{wordingBasis:r.wordingBasis}:{}),
             ...(r.kind==='发言' && typeof r.speakerNamed==='boolean'?{speakerNamed:r.speakerNamed}:{}),
-            quoteStart:r.quoteStart??source.text.indexOf(quote),source:source.id,sourceRevision:source.rev,revises,slot,dependsOn:[...new Set(dependsOn)]};
+            quoteStart:r.quoteStart??source.text.indexOf(quote),source:source.id,sourceRevision:source.rev,revises,slot,dependsOn:[...new Set(dependsOn)],
+            ...(dependsOn.length?{dependencyRevisions:Object.fromEntries(previous.filter(n=>dependsOn.includes(n.id)).map(n=>[n.id,n.sourceRevision]))}:{})};
+        const spatial=spatialMetadata(r.spatial,initial);
+        if (spatial) initial.spatial=spatial;
+        const people=normalizeCast(r.cast,initial);
+        if (people.length) initial.cast=people;
         const note=witnessDisclosure(groundDelegatedAudience(initial,source,sources),source,sources);
         const id=source.id+'/'+hash(JSON.stringify([note.kind,note.mode,note.subject,note.target,note.value,note.speaker,note.condition,
-            [...note.known].sort(),[...note.dependsOn].sort(),slot,...(structured?[matter,dimension,permission,note.quoteStart]:[])]));
+            [...note.known].sort(),[...note.dependsOn].sort(),slot,...(phase?[phase,topic,note.quoteStart,source.rev]:[]),...(structured?[matter,dimension,permission,note.quoteStart]:[]),
+            ...(spatial?[spatial,note.quoteStart]:[]),...(people.length?[people,note.quoteStart]:[])]));
         if (notes.some(n=>n.id===id)) continue;
         notes.push({id,...note});
         if (revises) seen.add(revises);
@@ -148,21 +206,112 @@ export function exchangeSources(rows, position) {
     return rows.slice(start,position+1);
 }
 
-function witnessedTransfers(sources,previous) {
-    const names=new Set([...sources.map(r=>r.name),...previous.flatMap(n=>n.known)]);
-    return sources.filter(r=>r.user).flatMap(r=>{
-        const outside=r.text.replace(quotations,quote=>'\u0000'.repeat(quote.length));
-        return [...outside.matchAll(witnessedHandoff)].flatMap(match=>{
-            const [,quote,holder,giver,item]=match;
-            if (!names.has(holder) || !names.has(giver) || holder===giver) return [];
-            return [{kind:'物品',mode:'state',subject:item,slot:item+'持有人',value:'由'+holder+'持有',
-                known:[...new Set([r.name,holder,giver])],source:r.id,quote,quoteStart:match.index+match[0].indexOf(quote),
-                knowledge:'直接见闻',retention:'持续',dependsOn:[]}];
-        });
-    }).slice(0,3);
+// Resolve a narrowly worded deadline negotiation directly from the actual
+// speakers, their one shared outstanding task, and matching times on both
+// sides. A proposal can stand alone; only the originating party can accept.
+function explicitDeadlines(sources,previous,spoken) {
+    const result=[];
+    for (const [i,row] of sources.entries()) {
+        if (delegatedSpeaker(sources,row)) continue;
+        const named=spoken.filter(s=>s.source===row.id);
+        const standalone=row.user && /^(?:“[^“”]+”|「[^「」]+」|"[^"]+")$/u.test(row.text) ?
+            [{speaker:row.name,quote:row.text,quoteStart:0}]:[];
+        for (const speech of [...named,...standalone]) {
+            const plain=speech.quote.replace(/^[“「"]|[”」"]$/gu,'');
+            const ask=/^(?:能否|能|可以|可不可以)(?:把时间)?(?:改在|改到|改为|改成)(今晚|今夜|明早|明天|明晚|后天|周[一二三四五六日])(?:归还|还|交|送|去|来|办)?(?:吗|么)?[？?]$/u.exec(plain);
+            if (!ask) continue;
+            const open=previous.filter(n=>isOpenObligation(n) && !proposedChange(n) && n.target===speech.speaker &&
+                n.subject!==n.target && (!speech.target || speech.target===n.subject) &&
+                [n.subject,n.target].every(person=>n.known.includes(person)));
+            if (open.length!==1) continue;
+            const old=open[0], next=sources[i+1];
+            const addressed=spoken.filter(s=>s.source===next?.id && s.speaker===old.subject && s.target===old.target);
+            const reply=addressed.length===1 && addressed[0];
+            const accept=reply && /^(?:可以|好|行|同意|没问题)[，,。]\s*(?:那就)?(?:改在|改到|改成|改为)(今晚|今夜|明早|明天|明晚|后天|周[一二三四五六日])[。.!！](?:([^，。！？；]{1,18})不变[。.!！]?)?$/u.exec(reply.quote);
+            const agreed=accept && accept[1]===ask[1];
+            const base={kind:'事项',mode:'state',subject:old.subject,target:old.target,topic:old.topic,
+                revises:old.id,dependsOn:[],knowledge:'说者声称'};
+            result.push({...base,phase:'改期请求',source:row.id,quote:speech.quote,quoteStart:speech.quoteStart,value:speech.quote,
+                speaker:old.target,known:speech.known||(agreed?[old.target,old.subject]:[old.target]),condition:ask[1]});
+            if (agreed) {
+                const condition=accept[1]+(accept[2] && old.condition?.includes(accept[2])?'，'+accept[2]+'不变':'');
+                result.push({...base,phase:'改期',source:next.id,quote:reply.quote,quoteStart:reply.quoteStart,value:reply.quote,
+                    speaker:reply.speaker,known:reply.known,condition});
+            }
+        }
+    }
+    return result;
 }
 
-export async function extract(ask, recent, sources, previous, guard) {
+function withDeadlines(verified,exact) {
+    const same=(a,b)=>a.source===b.source && ['事项','约定'].includes(b.kind) &&
+        a.quoteStart<b.quoteStart+b.quote.length && b.quoteStart<a.quoteStart+a.quote.length;
+    // Preserve richer vetted paraphrases when every stage and audience agrees.
+    // Recover the whole linked pair when any stage was omitted or misread.
+    if (exact.every(a=>verified.some(b=>same(a,b) && b.kind==='事项' && b.mode==='state' && b.phase===a.phase &&
+        a.topic===b.topic && b.known.every(name=>a.known.includes(name)) && a.known.every(name=>b.known.includes(name))))) return verified;
+    return [...verified.filter(n=>!exact.some(a=>same(a,n))),...exact];
+}
+
+// These literal constructions establish a narrow set of speech acts even if
+// the extractor overlooks them. A handoff command never establishes custody.
+function explicitReturnStages(sources,previous,spoken,transfers) {
+    const result=[];
+    const open=previous.filter(n=>openReturnItem(n));
+    function add(row,quote,start,origin,phase,who,known,condition='') {
+        result.push({kind:'事项',mode:'state',source:row.id,quote,quoteStart:start,subject:origin.subject,
+            target:origin.target,topic:origin.topic,phase,condition,known,speaker:who,value:quote,
+            knowledge:who?'说者声称':'直接见闻',dependsOn:[]});
+    }
+    const returnDemand=/^(?:(?:请|记得|务必|要)\s*)?(明早|明晚|今晚|明天|后天)(?:在([^，。！？；]{1,20}?))?(?:亲手)?(?:还我|还给我|归还给我)[。！.!]?$/u;
+    for (const [i,row] of sources.entries()) {
+        const direct=spoken.filter(n=>n.source===row.id && n.target && !n.target.includes('、'));
+        for (const speech of direct) {
+            const offer=/^(?:这(?:个|把|本|张|件))?([\p{L}\p{N}]{1,16}?)给你[，,]\s*(.+)$/u.exec(speech.quote);
+            const request=returnDemand.exec(offer?offer[2]:speech.quote);
+            if (!request) continue;
+            let item=offer?.[1], origin;
+            if (item) {
+                const prior=sources[i-1];
+                const asked=prior?.user && prior.name===speech.target &&
+                    /^[“「"]?([\p{L}\p{N}]{1,18}?)(?:什么时候|何时)(?:要|该|应)?(?:还|归还)[？?][”」"]?$/u.exec(prior.text)?.[1];
+                if (asked && asked.endsWith(item)) item=asked;
+                origin={subject:speech.speaker,target:speech.target,topic:'归还'+item};
+            } else {
+                const matches=open.filter(n=>n.subject===speech.speaker && n.target===speech.target);
+                if (matches.length===1) origin=matches[0];
+            }
+            if (origin) add(row,speech.quote,speech.quoteStart,origin,offer?'请求':'补充条件',speech.speaker,speech.known,
+                request[1]+(request[2]?'在'+request[2]:''));
+        }
+        if (row.user && !delegatedSpeaker(sources,row)) {
+            // First sentence of a standalone, explicitly promised action.
+            const pledge=/^[“「"]((?:好[的啊]?[，,]\s*)?我(?:会|保证|答应)(?:按时|准时|如期)(?:还|归还)[。！.!])[^“”「」"]*[”」"]$/u.exec(row.text);
+            const matches=open.filter(n=>n.target===row.name);
+            if (pledge && matches.length===1) {
+                const old=matches[0];
+                const witnessed=spoken.some(n=>n.source===sources[i+1]?.id && n.speaker===old.subject &&
+                    n.target===row.name && returnDemand.test(n.quote));
+                add(row,pledge[1],row.text.indexOf(pledge[1]),old,'答应',row.name,witnessed?[row.name,old.subject]:[row.name]);
+            }
+        }
+        for (const transfer of transfers.filter(n=>n.source===row.id)) {
+            const matches=open.filter(n=>openReturnItem(n)===transfer.subject && transfer.known.includes(n.target) &&
+                transfer.value==='由'+n.subject+'持有');
+            if (matches.length!==1) continue;
+            const origin=matches[0];
+            add(row,transfer.quote,transfer.quoteStart,origin,'执行','',transfer.known);
+            const confirmation=spoken.find(n=>n.source===sources[i+1]?.id && n.speaker===origin.subject && n.target===origin.target &&
+                /^(?:收到了|收妥了)[，,](?:这次)?(?:归还|交接)(?:办完了|完成了|结束了)[。！.!]?$/u.test(n.quote));
+            if (confirmation) add(sources[i+1],confirmation.quote,confirmation.quoteStart,origin,'完成',confirmation.speaker,confirmation.known);
+        }
+    }
+    return result;
+}
+
+export async function extract(ask, recent, sources, previous, guard,submittedTo) {
+    const greeting=/^[“「"]?(?:你好|您好|(?:早上|上午|中午|下午|晚上)好|早安|晚安|hello|good (?:morning|afternoon|evening))[。！.!]?[”」"]?$/iu;
+    if(sources.length && sources.every(r=>greeting.test(r.text.trim()))) return {notes:[],rejected:0};
     const pool=previous.slice(-48);
     const sourceKeys=new Map(sources.map((row,i)=>[row.id,'S'+(i+1)]));
     const priorKeys=new Map(pool.map((note,i)=>[note.id,'P'+(i+1)]));
@@ -170,7 +319,7 @@ export async function extract(ask, recent, sources, previous, guard) {
     const priorIds=new Map([...priorKeys].map(([id,key])=>[key,id]));
     const prior=pool.map(n=>({id:priorKeys.get(n.id),kind:n.kind,mode:n.mode,subject:n.subject,target:n.target,
         condition:n.condition,value:n.value,known:n.known,slot:n.slot,knowledge:n.knowledge,
-        matter:n.matter,dimension:n.dimension,permission:n.permission,basis:n.basis}));
+        topic:n.topic,phase:n.phase,remaining:n.remaining,matter:n.matter,dimension:n.dimension,permission:n.permission,basis:n.basis,spatial:n.spatial}));
     const anchors=witnessedTransfers(sources,pool);
     const inputs=sources.map((source)=>{
         const {id,name,text,user,narration}=source;
@@ -185,26 +334,27 @@ export async function extract(ask, recent, sources, previous, guard) {
         }
         return floor;
     });
-    const literal=literalSpeech(sources);
+    const declared=sources.map(row=>playerDeclaration(row,submittedTo?.(row))).filter(Boolean);
+    const literal=[...declared,...literalSpeech(sources)].slice(0,12);
     const exact=grounded({notes:literal},sources,pool,true).notes;
+    const deadlines=grounded({notes:explicitDeadlines(sources,pool,exact).slice(0,12)},sources,pool,true).notes;
+    const stages=grounded({notes:explicitReturnStages(sources,pool,exact,anchors).slice(0,12)},sources,pool,true).notes;
+    const authors=[...new Set(sources.map(r=>r.name))];
+    const moves=sources.flatMap((row,i)=>observedPlaces(row,authors,sources[i-1]));
+    const durableExact=[...exact.filter(keepEvidence),...stages,...grounded({notes:literalCast(sources).slice(0,12)},sources,pool,true).notes,
+        ...grounded({notes:moves.slice(-12)},sources,pool,true).notes];
     const spoken=exact.map(n=>({source:sourceKeys.get(n.source),quote:n.quote,speaker:n.speaker,target:n.target,known:n.known}));
     const data={prior,sources:inputs,...(spoken.length?{spoken}:{})};
     const schema='只返回 {"notes":[...]} JSON。每条先填 source（S1、S2 等）、连续原文 quote、known（至少一个有据知情者），再填 kind、mode、subject、value、knowledge；kind 限 '+[...kinds].join('/')+'，mode 限 state/event/end/correction，knowledge 限 世界事实/直接见闻/当面转告/说者声称/猜测。发言用 speaker=真正开口者，target=实际听者，听者未明留空。长期变化必填 basis=明示或累积。其他按需填 speaker、target、condition、slot、matter、dimension、permission、retention、dependsOn、revises。引用已给的笔记只用 P 编号；同楼原文是 quote，无需放入 dependsOn。';
     const raw=await ask([
-        '【叙笺·记事】逐楼记录能影响后续的进展。最近一问一答里的邀请、请求、拒绝、改口即使简短，也分别保留原话、实际说话人和有据的听者。有人提出要求只记这次发言，实际行动另据原文。每条必须有连续 quote 和 source。此轮若有明确偏好、定向信任变化、许可、边界或留给玩家的选择，分别列为对应类型的状态；人物出门、离场、返回按在场状态记具体人物及地点；地点明示的布局、固定设施和明确缺失的设施记地点状态，保留否定与适用房间，未提到的事留空。另保留有据的时间、交接、在场和未完约定。最多10条，可为空。',schema,
-        spoken.length && 'spoken 已代记点名的当面发言。在 notes 优先另记发言中明确立下的人物状态、边界、实际许可和具体抉择。原文如说“我信你会替我看桥。你可以查桥簿”，分别记信任、托付两条；“柜门只许我开”另记边界。授权在 permission，事项在 matter，只有原话限定的时机或前提放 condition。',
-        '定向关系实例 {"source":"S2","quote":"我信你会替我看桥。","known":["甲","乙"],"kind":"关系","mode":"state","subject":"甲","speaker":"甲","target":"乙","dimension":"信任","matter":"看桥","condition":"","value":"信任乙能看桥","basis":"明示","knowledge":"当面转告","retention":"持续","dependsOn":[]}。同一事项后来明确降低信任时保留 kind、dimension、matter、condition，加 revises。明确给对方任选的当面对白用 kind=抉择、subject=作决定的人、target=提供选择的人、mode=state、matter=要决定的具体事，quote 用足以确认选项的完整连续原文。',
-
-        '听到转述本身就是新事件：记为一条发言/event。speaker、subject 是此刻开口的人，target 是此刻听的人，value 写谁告诉谁什么、说者把消息归给谁。听者只见证这次披露。以本轮问答和逐字引文即可核实时 dependsOn=[]，别引用最初私语或同场无关旧事。保留原私语的知情范围。角色拒答、询问或作者希望透露，都不等于已经透露。',
-        '原文明示角色在两难中坚持或放弃的准则时，用 kind=原则，mode=state，matter 写具体取舍，basis=明示或有跨楼依据的累积。原则可以改变。影响此人决定的一次亲历，可记 kind=经历、mode=event、knowledge=直接见闻，subject 为亲历者。由人转述的经历只记转述。发生一次动作一般用行动 event。原文明示当事人发现自己猜错或收回猜测，单列判断 end，revises 指向该人该问题的 P 编号，slot 原样抄对应旧判断，revises 填单个 P 编号，knowledge 填促使改口的亲历或转告。原文明确写出本人尚未核实的怀疑或误判，用 kind=判断、mode=state、knowledge=猜测、known=[本人]、slot=判断的具体问题。后来当事人改口，复用 slot 更新或用 end 和 revises 结束旧判断。不要根据结果补写动机。三种均为可选。',
-        '优先捕捉改变下一句答话的内在转折。kind=情绪、mode=event，subject=真正体验者，known=[本人]。喜悦、怒气、哀伤、释然、好奇、矛盾或暂时平静均可，用原文的具体感受。slot 用触动这段感受的具体事项，同一事由缓和或转变时复用它。condition 只写有据的缘由或场合，target 只在指向某个人时填。原文同时写了如何开口、沉默或收住时，expression 原样摘引。明示一直挂念、压着没说或决意做的事可另记 kind=心事、mode=state，解决用 end/revises。独白与公开表态分别记，只有外部动作或旁人猜测时，只记所见。无需每轮凑齐上述记录。',
-        '人物内心的愿望、私下记忆和未说出口的想法只归当事人知情；别人可记自己真正看到的表情动作，有推断就另记为猜测。双方关系、楼作者身份或身在同一房间都不是共享内心的依据。同楼旁白可能写多人说话，发言按真实说者和听者拆分。转述只概括确实说了什么；地点答复不能概括为许可或请对方取物。speakerNamed 表示有专名；wordingBasis 只在措辞本身有用途或实际刻意记诵时分别填“措辞有用途”“刻意记诵”。每条必须同时有 subject、value 与原文连续 quote；重句用 UTF-16 quoteStart。',
-        '本轮能独立核实的行动或观察也填 dependsOn=[]。需要旧前提的推断或累积变化，只关联不可缺的旧笔记。区分提问、打算、猜测和完成。按实际主客、事件顺序、持有人、左右、地点、日期条件填写；同名按原文可辨身份区分，勿猜，known 禁用通配符。',
-        '着重记录已知的钟点或班次、物品现在由谁持有、谁到场或离开、未完约定、角色职责和明确的能力边界。交付动作和接手后的状态各有明确用途才都记。如果原文明确说明某件事尚未做，把该事项的未完成状态另记（如 kind=行动，mode=state，subject 为该事项，slot 为其进度），即使它与另一条未完约定有关。未发生的暗处经过留空；班次过去不推算具体时长。“说已送到”只记为声称。对外部世界的推测只作 event；本人明确抱有的判断可单列为私有状态。',
-        'state 为持续状态，event 为经历、话语或一次推测；替换同一事项用 state 加 revises 并复用原 slot，全部兑现或明确终止才用 end；多次约定只完成其中一次，保留余下次数、时限和收交双方。撤正用 correction。重要状态优先于重复台词。某人明确按具体条件把核对、看管等事项托给某人，记一条 subject→target 的关系状态，保留事项、条件与依据。一次反应仅记 event；持续变化用 basis=明示或累积，累积关联不同楼的行为。勿推反向关系，勿推相邻物品、职责或未授权权限。',
-        '人物档案优先记能指导后续的明示喜好、厌恶、禁忌、习惯、职责、能力、当前意图，兼记姿态、衣着、健康。喜好、厌恶、禁忌的 matter 填简短事项名（如“苦茶”）；分别列出“值夜”“白天”等 condition。明确说“我值夜爱喝苦茶”用 basis=明示、speaker=实际说话人、kind=喜好、mode=state；仅点一杯或喝了一次用 kind=行动、mode=event。观察与持续判断分开；同一杯的几次描写不算累积。动作可单独记证据。剧情中未选的具体选项可记 kind=抉择、subject=保留选择的玩家名、matter=选择的事项名、mode=state，保留限制和谁把决定留给玩家；决定作出后用相同事项和条件的 end。不要把续写要求或设想当作已发生的情节。',
-        '对于关系与态度，尽量填写 dimension（信任、好感、亲密、戒备、边界、托付之一）、matter（短而稳定的具体事项名）、permission（实际许可及限制，缺省为空）和 condition。并存的信任、戒备与边界分别成条。贴近或暧昧的单次举止只作事件；亲密或好感的持续变化需要本人表达、明确叙述或不同事件的累积证据。“我自己忌讳什么”是该人物的禁忌，对别人说“你别打开我的抽屉”是定向关系，kind=关系、dimension=边界。清楚说愿意亲近时可另记亲密；允许某个动作的条目仍有自己的条件。反向只在原楼另有独立证据时记。对同一方向、维度、事项与条件的后续变化沿用这些字段，引用 revises。交班托付不会许可查阅私人抽屉。',
-        '逐条取用策略：仍有效的约定、明确职责和边界、稳定而后续相关的事实是持续；有用的新经历是普通；随手的小反应等必要时记为淡化，并用自己的话写可追溯大意。须保留准确表达的发言标措辞依据。输出前检查每条有 source、quote 和 known。'
+        '【叙笺·记事】本轮现场另有短期原文。地点、行动、问候需有具体后效才能保留，impact 取 后续选择/知情/边界/归属/未完事项/进度；普通布景不给 impact。只提取会改变以后选择、知情、权限、关系或进度的事实；普通问答、点头、重复提及和布景可略过。没有长期变化返回空数组。重要原话、披露和关键决定可独立保留。最多10条，不凑数。',schema,
+        castInstruction,spatialInstruction,
+        spoken.length && 'spoken 已有确切说者，无需重抄。另取其中明确的偏好、信任、托付、边界、许可和留给玩家的选择。本人已作出的决定记意图或相关持续档案，保留具体事项及条件；抉择只用于仍留给对方的选项。',
+        '尚待行动的事项用 kind=事项、mode=state。topic 写具体对象与行动；subject=最初发起人、target=相对人、speaker=实际说话者。阶段 phase 取 请求/答应/许可/拒绝/改期请求/改期/拒绝改期/执行/部分履行/完成/撤回/失效/再次发起。对同一行动的改述、改期、履行和确认沿用 prior 的双方及 topic，revises 指直接对应的 P 编号。新条件仅被提议时保留原有约束。部分履行用 remaining 摘原句剩余量。新一轮委托与并行事项分开；原文明说整个事项结清或取消才关闭。交接物品、归还物品是两个动作。不要同时再造同义的约定或行动/state。',
+        '按事实的主客、先后、条件记录。交付意愿只是发言；真正接手才改变物品持有人。记录已知钟次、到离、场所布局、固定设施和明示缺失、职责及能力边界。明确未完成的事项可记行动/state。分次约定完成一部分须保留余量、时限及双方，结束或纠正用 end/correction 和 revises。',
+        '传闻只证明听到这一说法。披露建独立发言/event，speaker 和 target 是本轮实际说听者，value 交代上游来源，当场有据则 dependsOn=[]。提问、拒答、转述者或楼作者身份均不扩大知情。重句给 UTF-16 quoteStart。措辞有用途或刻意记诵才设 wordingBasis。',
+        '持续档案或定向关系用稳定 matter、明确 subject/target、basis=明示或累积。明示的新决定可以第一次发生；偶尔破例只记实际行动。积累看独立经历的内容、条件、相反证据与后来的主动选择，不能按次数定性。旁人转述或猜测仍是说者的主张。发生转折时沿用相同 matter 并用 revises 引明确取代的旧态度（类别可以改变）；并行条件保留。dimension 限信任/好感/亲密/戒备/边界/托付，可并存。permission 写实际授权，condition 写适用前提。给玩家选择用抉择/state，subject 为决定人。',
+        '取舍可记原则，亲历转折可记经历/event。情绪/event、未了心事/state、判断/state 只归本人，情绪 slot 取触发事项，expression 摘实际表达。判断用 knowledge=猜测，查明后用 end、原 slot 与 revises。旁人只见动作。独立事实 dependsOn=[]，推断只关联必要旧笔记。保留有后效的事件与开放承诺，实际长期状态 retention=持续。'
     ].filter(Boolean).join('\n'),data,3000);
     guard();
     if (!Array.isArray(raw?.notes) || raw.notes.length>12) throw Error('记事格式不完整');
@@ -233,6 +383,34 @@ export async function extract(ask, recent, sources, previous, guard) {
             speech=utterance(withoutOffset);
             if (speech) n.quoteStart=undefined;
         }
+        // A speech span proves what was requested or reported. Physical
+        // possession requires a witnessed act; dialogue alone cannot move it.
+        const origin=sources.find(row=>row.id===n.source);
+        if (n.kind==='约定' && n.mode==='state' && n.phase && (n.topic||n.matter)) {
+            n.kind='事项';n.topic ||= n.matter;delete n.matter;
+        }
+        if (speech && n.kind==='事项') {
+            if (!Array.isArray(n.known) || !n.known.length) n.known=speech.known;
+            if (n.known.some(who=>!speech.known.includes(who))) n.kind='';
+            n.speaker=speech.speaker;
+            if (/^(?:请(?:你|您|将|把|在|于)?|烦请|劳烦|务必|记得|please\s)/iu.test(n.quote) &&
+                ['答应','承诺','许可','执行','完成','兑现'].includes(n.phase)) {
+                n.phase='请求';n.value=n.quote;n.knowledge='说者声称';
+            }
+        }
+        if(origin && typeof n.quote==='string' && n.quote.trim()) {
+            const quote=sourceQuote(origin.text,n.quote.trim(),n.quoteStart);
+            const at=quote?(n.quoteStart??origin.text.indexOf(quote)):-1;
+            const spoken=at>=0 && (speech || [...origin.text.matchAll(quotations)].some(m=>m.index<=at && at+quote.length<=m.index+m[0].length));
+            if(spoken && n.kind==='事项' && ['执行','结果','兑现','完成','部分履行'].includes(n.phase)) {
+                if (n.knowledge==='当面转告' && speech?.speaker) n.knowledge='说者声称';
+                if (n.knowledge!=='说者声称') n.kind='';
+            }
+            if(spoken && n.kind==='物品' && /持有|保管|归属|交给|接过|接手|归还/u.test([n.slot,n.value].join(' '))) n.kind='';
+            if(spoken && n.kind==='约定' && /还我|交给我|送来|送回/u.test(quote) && !/我(?:会|答应|保证)|说定|一言为定/u.test(quote)) {
+                n.value=(n.speaker||speech?.speaker||'说者')+'要求：'+quote;
+            }
+        }
         if (speech && journalKind(n) && n.matter) {
             const declaredToListener=speech.speaker===n.subject && n.target===speech.target;
             if (declaredToListener && ['许可','边界'].includes(n.dimension)) {
@@ -249,7 +427,9 @@ export async function extract(ask, recent, sources, previous, guard) {
             sources.some(r=>!r.user && r.id===n.source && r.name===n.subject)) n.known=[n.subject];
         return n;
     }
-    const drafts=raw.notes.map(expand).filter(n=>!anchors.some(a=>n.source===a.source && n.kind===a.kind && n.mode==='state' &&
+    const drafts=raw.notes.map(expand).filter(n=>!stages.some(a=>a.source===n.source && ['事项','约定'].includes(n.kind) &&
+        typeof n.quote==='string' && (a.quote.includes(n.quote) || n.quote.includes(a.quote))) &&
+        !(n.retention==='淡化' && n.mode==='event' && n.kind==='行动' && !n.revises && !n.dependsOn?.length) &&!anchors.some(a=>n.source===a.source && n.kind===a.kind && n.mode==='state' &&
         (n.slot===a.slot || (n.subject===a.subject && /持有|保管|归属/u.test(n.slot||'')))) &&
         !literal.some(a=>{
             if (n.kind!=='发言' || n.source!==a.source || !n.quote || typeof n.quote!=='string') return false;
@@ -276,10 +456,12 @@ export async function extract(ask, recent, sources, previous, guard) {
     const notes=verified.notes.filter(n=>n.known.every(who=>!['*','@ledger',...knowledgeKinds].includes(who)));
     const rejected=verified.rejected+verified.notes.length-notes.length;
     const checkJournal=spoken.some(s=>/喜欢|爱喝|最爱|习惯|每次|讨厌|嫌|禁忌|信你|不.{0,5}信|信任|托付|只许|不许|不要|不得|可以|愿意|靠近|坐近|你选|你定|由你/u.test(s.quote));
-    if (!notes.length && !checkJournal) return {notes:exact,rejected};
-    const reviewNotes=notes.map(({id,sourceRevision,source,revises,dependsOn,...fields},i)=>({
+    const checkIssue=exact.some(s=>/^(?:烦请|劳烦|务必|请(?:把|将|在|于|替|帮)|我(?:答应|保证)|取消(?:委托|任务)|please (?:deliver|return)|I promise)/iu.test(s.quote) &&
+        ![...stages,...notes].some(n=>n.kind==='事项' && n.source===s.source && s.quote.includes(n.quote)));
+    if (!notes.length && !checkJournal && !checkIssue) return {notes:withDeadlines(durableExact,deadlines),rejected};
+    const reviewNotes=notes.map(({id,sourceRevision,source,revises,dependsOn,dependencyRevisions,obligationKey,cycle,issueRevision,conditionSource,inheritsIssue,linkedTo,...fields},i)=>({
         checkId:"N"+(i+1),
-        ...fields,source:sourceKeys.get(source),revises:priorKeys.get(revises)||'',dependsOn:dependsOn.map(key=>priorKeys.get(key)),
+        ...fields,source:sourceKeys.get(source),revises:priorKeys.get(revises||linkedTo)||'',dependsOn:dependsOn.map(key=>priorKeys.get(key)),
     }));
     const confirm=notes.flatMap((n,i)=>pendingSpeakers.has(JSON.stringify([n.source,n.quoteStart,n.quote,n.speaker])) ? [reviewNotes[i].checkId] : []);
     const trendDependencies=new Set(reviewNotes.filter(n=>n.basis==='累积').flatMap(n=>n.dependsOn));
@@ -288,16 +470,14 @@ export async function extract(ask, recent, sources, previous, guard) {
     }));
     const priorUsed=new Set(reviewNotes.flatMap(n=>[n.revises,...n.dependsOn]).filter(Boolean));
     const priorJournal=checkJournal?prior.filter(journalKind).slice(-6):[];
-    const reviewData={sources:data.sources,prior:[...new Set([...prior.filter(n=>priorUsed.has(n.id)),...priorJournal])],notes:reviewNotes,
-        ...(checkJournal?{spoken}:{})};
+    const reviewData={sources:data.sources,prior:[...new Set([...prior.filter(n=>priorUsed.has(n.id)),...priorJournal])]
+        .map(n=>n.kind==='事项'?{...n,quote:pool.find(old=>priorKeys.get(old.id)===n.id)?.quote}:n),notes:reviewNotes,
+        ...(checkJournal || checkIssue?{spoken}:{})};
     const review=await ask([
         '【叙笺·核证】逐条对照原文，返回 JSON {"keep":[通过的 checkId],"add":[]}。若玩家楼的叙述明确发生了到离、时间跨班、物品易手、职责或未完约定却漏记，可在 add 补至多三条同格式现场记录。该类补记的 quote 必须是玩家楼对白外连续原文，known 只列原文有据的亲历者，dependsOn=[]。',
         checkJournal && '另查 spoken 中的明确人物状态和选择是否漏记。在 add 补至多四条，依次核对信任或不再信任、具体托付、许可或禁令、当面给出的选择、明示偏好。分别立条，不能只保留“发言”。source、known 沿用对应 spoken，quote 取同一段内的连续原文，明示用 mode=state、basis=明示、dependsOn=[]。关系 subject/speaker=开口者，target=听者，填 dimension、稳定的 matter、许可限制 permission 和原文明示的 condition；选择 subject=有决定权的听者、target=开口者、kind=抉择、mode=state、matter=要决定的事。已经有通过条目的事项勿重加。勿把请求、推测、虚构举例或临时动作升级成关系或偏好。',
-        '情绪和心事逐条核对体验者、触发缘由和表达。旁人看到动作不等于知道心情；没有内心依据就只保留可见动作。不得根据语气猜出过去的创伤或愿望。',
-        '披露按两次说话分别核对。本楼若确实说给新听者听，可独立证明新听者听到此人这样说；检查当下说者、听者、转述内容与原话归属，允许随问答明确的省略。此类事件 dependsOn=[]；无需新听者见证最初私语。只问、想说、拒答都不能证明听到秘密；额外推断仍须证据。',
-        '引文省略物品名称时，核对上文持有人和交付对象；缺少依据的宾语不可补写。分次约定还剩一次时仍有效。核对整段引文可见，姓名、主客、条件、时间、左右、位置和持有人无误；所说与事实、计划与完成要分清。核对依赖、同一事项的替换、状态范围和措辞用途。长期变化须有明示或不同事件的累积证据。相同事件不因换种说法而形成长期趋势。',
-        '楼作者不自动成为听者；代写问答没有明确听者时可保留发言及说者。对时间跳转、物品接手、到离现场、未完约定检查是否确有动作或条件。职责与能力须有明确边界；只能沿用有证据的单向、特定事项关系。不要把传闻、猜测、许可请求或一次反应核成已经发生的事或持续改变。',
-        '专门核对人物档案、关系和抉择。用原楼确认说者、体验者、知情者、事项、变化维度及条件。亲密仅描述原文的亲近，不能推出许可、对等或今后意愿；不能把过往履行推广至其他事项。单次选择饮料或履职不能推出长期习惯。只有往后确有可选的具体决定，才保留抉择。玩家只可在正文已执行或明确决定时才算选定。',
+        checkIssue && '若 spoken 中有明确委托或承诺尚未登记，可在 add 补 kind=事项、mode=state、topic、phase、source、quote、subject、target、value、known。限这些原句证实的任务，说听双方及阶段分别核对，题材和行动取自原文。',
+        '核对实际说者、知情者、否定、先后、条件及依赖。楼作者不是自动听者。内心只归本人；传闻只证明本轮听见。关系只能单向、有明确事项。修订的双方、原委托对象、未尽余量与 prior 原句须相符。改期提议待同意、部分履行仍开放、再次发起算新一轮。拒绝替代安排不能取消原约。只有对白中的愿望、邀请或交付指示不能证明实际履行。答应、许可、完成或改口要有对应原句。普通布景、寒暄与点头没有具体后果则退回；重要发现、披露与关键原话可保留。',
         confirm.length && 'confirmSpeaker 中的编号缺少独立说者字段。重新从原文判断是谁对谁说；若两者均有据，把编号、说者、听者写入 speakers 数组，每项为 {"id":"N1","speaker":"乙","target":"甲"}，并在 keep 中保留。任一不明就略过该条。',
     ].filter(Boolean).join('\n'),{...reviewData,...(confirm.length?{confirmSpeaker:confirm}:{}),...(comparison.length?{comparison}:{})},checkJournal?1800:950);
     guard();
@@ -322,7 +502,35 @@ export async function extract(ask, recent, sources, previous, guard) {
             n.subject!==speech.speaker || (relationshipKinds.has(n.kind) && n.target!==speech.target)) return false;
         return !kept.some(existing=>existing.source===n.source && judgmentSlot(existing)===judgmentSlot(n));
     }).slice(0,4):[];
-    const restored=grounded({notes:[...recovery,...recoveredJournal].map(n=>({...n,dependsOn:[]}))},sources,pool,true);
-    return {notes:[...exact,...kept,...restored.notes],rejected:rejected+notes.length-kept.length+additions.length-restored.notes.length};
+    const recoveredIssues=checkIssue?additions.filter(n=>{
+        if (n.kind!=='事项' || n.mode!=='state' || n.dependsOn?.length) return false;
+        const speech=utterance(n);
+        return speech && n.subject!==n.target && [n.subject,n.target].every(name=>[speech.speaker,speech.target].includes(name)) &&
+            ![...stages,...kept].some(a=>a.kind==='事项' && a.source===n.source && a.quote.includes(n.quote));
+    }).slice(0,3):[];
+    const restored=grounded({notes:[...recovery,...recoveredJournal,...recoveredIssues].map(n=>({...n,dependsOn:[]}))},sources,pool,true);
+    const unique=new Set();
+    const accepted=[...durableExact,...kept,...restored.notes].filter(n=>{
+        if (!keepEvidence(n)) return false;
+        const key=JSON.stringify([n.source,n.quoteStart,n.quote,n.kind,n.subject,n.target,n.slot,n.phase,
+            n.condition,[...n.known].sort(),n.permission,n.revises,n.matter,n.dimension,n.knowledge,
+            [...n.dependsOn].sort(),n.mode,n.speaker,n.basis,n.wordingBasis,
+            n.kind==='事项'?n.topic:n.value.replace(/[\s。.!！]/gu,'')]);
+        if (unique.has(key)) return false;
+        unique.add(key);return true;
+    });
+    // A verified physical state already carries the exact event evidence.
+    // Retain independent witnesses and any distinct proposition on the floor.
+    const physical=accepted.filter(n=>n.mode==='state' && n.kind==='物品' && anchors.some(a=>
+        a.source===n.source && a.subject===n.subject && a.quote===n.quote));
+    const sameTransfer=(a,n)=>a.source===n.source && a.quoteStart===n.quoteStart &&
+        a.quote.replace(/[。.!！]+$/u,'')===n.quote.replace(/[。.!！]+$/u,'') && n.known.every(who=>a.known.includes(who));
+    const compact=accepted.filter(n=>!physical.some(a=>{
+        if (a===n || !sameTransfer(a,n) || n.condition) return false;
+        if (n.mode==='event' && ['行动','物品'].includes(n.kind) && !n.revises) return true;
+        if (n.kind!=='物品' || n.subject!==a.subject || !['end','correction'].includes(n.mode)) return false;
+        const prior=pool.find(old=>old.id===n.revises);
+        return prior?.kind==='物品' && prior.subject===a.subject && /持有|保管人|归属/u.test(prior.slot);
+    }));
+    return {notes:withDeadlines(compact,deadlines),rejected:rejected+notes.length-kept.length+additions.length-restored.notes.length};
 }
-

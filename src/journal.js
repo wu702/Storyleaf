@@ -1,5 +1,6 @@
-import {readerText} from './author.js';
+import {authoredProfile} from './author.js';
 import {line} from './scene.js';
+import {isOpenObligation,legacyAgreement,obligationKey} from './obligations.js';
 
 export const profileKinds=new Set(['喜好','厌恶','禁忌','习惯','性格','原则','经历','职责','能力','意图','姿态','衣着','健康']);
 export const relationshipKinds=new Set(['关系','态度']);
@@ -71,26 +72,72 @@ export function belongsToProfile(note,subject) {
 }
 
 export function cardProfile(fields) {
-    const sections=[['description','角色描述'],['personality','角色性格']];
-    return sections.flatMap(([key,label])=>{
-        const text=String(readerText(fields?.[key])||'').trim();
+    const entries=authoredProfile(fields);
+    return [['description','角色描述'],['personality','角色性格'],['persona','玩家设定']].flatMap(([key,label])=>{
+        const text=entries.filter(n=>n.key===key || n.key.startsWith(key+'-'))
+            .map(n=>n.field?n.label+'：'+n.text:n.text).join('\n');
         return text?[{key,label,text}]:[];
     });
 }
 
-export function journalGroups(view,notes,{subject,target,viewer,player,cardOwner,fields,older=false}) {
+export function journalGroups(view,notes,{subject,target,viewer,player,cardOwner,fields,castCard,older=false,exchangeIds}) {
     const sections=[];
     function add(title,items) {if (items.length) sections.push({title,items});}
-    if (view==='总览') {
+    if (view==='总览' || view==='现场总览' || view==='日历') {
         const active=notes.filter(n=>n.current && n.mode==='state');
-        add('所在与在场',active.filter(n=>['地点','在场','时间'].includes(n.kind)));
-        add('人物近况',active.filter(n=>['意图','姿态','健康','衣着','喜好','厌恶','禁忌'].includes(n.kind) && n.subject===viewer));
-        add('关系变化',active.filter(n=>relationshipKinds.has(n.kind) && (n.subject===viewer || n.target===viewer)));
-        add('未完的事',active.filter(n=>['约定','抉择'].includes(n.kind)));
-        add('最近发生',notes.filter(n=>n.mode==='event' && outcomeKinds.has(n.kind) && n.knowledge!=='猜测').slice(0,5));
+        if (view!=='日历') {
+            add('所在与在场',active.filter(n=>['地点','在场','时间'].includes(n.kind)));
+            add('人物近况',active.filter(n=>['意图','姿态','健康','衣着','喜好','厌恶','禁忌'].includes(n.kind) && n.subject===viewer));
+            add('关系变化',active.filter(n=>relationshipKinds.has(n.kind) && (n.subject===viewer || n.target===viewer)));
+        }
+        if (view!=='现场总览') {
+            const tasks=new Map();
+            for (const n of active.filter(n=>['约定','抉择'].includes(n.kind) || isOpenObligation(n))) {
+                const key=n.kind==='事项' || legacyAgreement(n)?obligationKey(n):n.id;
+                const pair=tasks.get(key)||{};
+                if (n.phase==='改期请求') pair.proposal=n; else pair.standing=n;
+                tasks.set(key,pair);
+            }
+            const latest=exchangeIds?notes.filter(n=>exchangeIds.has(n.source)).map(n=>n.quote).join(' '):'';
+            const open=[...tasks.values()].map(({standing,proposal})=>
+                standing && proposal?{...standing,pendingChange:proposal}:standing||proposal);
+            function priority(n) {
+                const live=exchangeIds?.has(n.source) || exchangeIds?.has(n.pendingChange?.source);
+                const topic=n.topic||n.matter;
+                const related=topic && mentionsMatter(topic,latest);
+                if (live || related) return 3;
+                if (/来年|明年|下个月|下月|来春|多年后|next (?:month|year)/iu.test(n.condition||n.value)) return -1;
+                if (n.pendingChange || /现在|今天|今晚|明早|之前必须|须先|today|tonight/iu.test(n.condition||n.value)) return 2;
+                return 1;
+            }
+            const ranked=open.map(n=>({n,score:priority(n)})).sort((a,b)=>b.score-a.score);
+            add('未完的事',ranked.filter(x=>x.score>=0).map(x=>x.n));
+            add('远期约定',ranked.filter(x=>x.score<0).map(x=>x.n));
+            if (view==='日历') {
+                const used=new Set(open.flatMap(n=>[n.id,n.pendingChange?.id]));
+                add('事项沿革',notes.filter(n=>['事项','约定'].includes(n.kind) && !used.has(n.id)));
+                add('时间与约定',notes.filter(n=>n.kind==='时间' && n.current));
+                return sections;
+            }
+        }
+        if (exchangeIds) add('本轮变化',notes.filter(n=>exchangeIds.has(n.source) &&
+            (n.kind==='事项' || ['时间','在场','物品'].includes(n.kind) || (n.kind==='健康' && n.subject===viewer) ||
+                (relationshipKinds.has(n.kind) && (n.subject===viewer || n.target===viewer)))));
+        const events=notes.filter(n=>n.mode==='event' && outcomeKinds.has(n.kind) && n.knowledge!=='猜测');
+        add('最近发生',view==='现场总览'?events:events.slice(0,5));
     } else if (view==='人物档案') {
-        if (!older && viewer===subject && subject===cardOwner) add('角色卡初始设定',cardProfile(fields));
-        const profile=notes.filter(n=>belongsToProfile(n,subject));
+        if (!older && viewer===subject && [player,cardOwner].includes(subject)) {
+            add(subject===player?'玩家初始设定':'角色卡初始设定',cardProfile(fields));
+        }
+        if (castCard) {
+            // These are real, withdrawable notebook entries with their own
+            // quoted floor and visibility; a guest needs no character card.
+            add(castCard.status,[castCard.source]);
+            if (castCard.heard && castCard.heard.id!==castCard.source.id) add('提及与转述',[castCard.heard]);
+            if (castCard.identity && castCard.identity.id!==castCard.source.id) add('已核实身份',[castCard.identity]);
+        }
+        const names=castCard?[castCard.name,...castCard.aliases]:[subject];
+        const profile=notes.filter(n=>names.some(name=>belongsToProfile(n,name)));
         const types=['原则','经历','喜好','厌恶','禁忌','习惯','性格','职责','能力','意图','姿态','衣着','健康','物品','行动'];
         for (const kind of types) {
             const title={意图:'当前打算',物品:'持有与保管',行动:'行动与近况'}[kind]||kind;
@@ -107,7 +154,8 @@ export function journalGroups(view,notes,{subject,target,viewer,player,cardOwner
         const uniqueEvents=new Map();
         for (const n of events) uniqueEvents.set(JSON.stringify([n.source,n.quoteStart,n.quote]),n);
         add('发生了什么',[...uniqueEvents.values()]);
-        add('当前进度',current.filter(n=>positionKinds.has(n.kind)));
+        add('当前进度',current.filter(n=>positionKinds.has(n.kind) || isOpenObligation(n)));
+        add('事项沿革',notes.filter(n=>n.kind==='事项' && (!n.current || !isOpenObligation(n))));
         add('未完约定',current.filter(n=>n.kind==='约定'));
         add('留给玩家的选择',current.filter(n=>n.kind==='抉择' && n.subject===player));
     }
@@ -115,6 +163,6 @@ export function journalGroups(view,notes,{subject,target,viewer,player,cardOwner
 }
 
 export function journalLine(note) {
-    return [note.dimension,line(note),note.matter && '事项 '+note.matter,note.permission && '许可 '+note.permission]
+    return [note.topic,note.stageBefore,note.phase,note.remaining && '余项 '+note.remaining,note.dimension,line(note),note.matter && '事项 '+note.matter,note.permission && '许可 '+note.permission]
         .filter(Boolean).join(' · ');
 }

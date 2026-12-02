@@ -1,74 +1,35 @@
 # Storyleaf · 叙笺
 
-[简体中文](README.md)
+[简体中文](README.md) · [Download v1.1.0](https://github.com/wu702/Storyleaf/releases/tag/v1.1.0) · [Installation and first use](INSTALL.en.md)
 
-Storyleaf is a roleplay extension for one-on-one chats in SillyTavern and TauriTavern. When you want help writing your next turn, it suggests actions or dialogue for your player character. Insert one into the chat box, edit it, and send it when you are ready. As the story grows, you can look up who knows what, who promised what, and where they said it.
+Storyleaf helps you write your side of a one-to-one SillyTavern or TauriTavern story. When a scene stalls, draft a few possible replies, edit one in the original composer and send it in your own words. When you return to a place later, you can look up who you met, which way you went and the message that established it.
 
-**[Download 1.0](https://github.com/wu702/Storyleaf/releases/tag/1.0) · [Install and write your first draft](INSTALL.en.md)**
+## Write your first reply
 
-Storyleaf 1.0 supports SillyTavern 1.18.0 and TauriTavern 2.5.0. In a new one-on-one chat, **click 「叙笺」 on the left above the chat box to open settings, or click the arrow on the far right to expand reply suggestions**.
+1. Open a new solo chat, or one already managed by Storyleaf. Select the book above the composer to draft a reply. You can start from the character's opening message.
+2. Add an optional direction such as “Ask for directions and leave the shopkeeper's answer open.” Generate suggestions, then insert a card at the cursor. Edit it and use the host's normal Send button. On a phone the drawer folds away after insertion.
+3. Use **Reply cue** to guide a later character reply. Open the drawer for candidate settings and language. The interface can follow the host or use English or Simplified Chinese. Changing the interface language leaves the language of your story in your hands.
 
-### Draft a reply
+Automatic point of view waits for a completed exchange and looks for narration written by the player. You can choose a voice manually or keep drafting dialogue straight away. Reviewed cards become available as they pass. Settings show the last batch's timing, refill count and status.
 
-Expand the panel, choose 「顺势」 (Follow the scene), and click 「生成候选」 (Generate suggestions). Click 「插入」 (Insert) on a card you like. The card text appears in the chat box, ready to edit. Open 「叙笺」 to change how many suggestions you see or how long they are.
+![English Storyleaf 1.1 interface](docs/images/storyleaf-1.1-en.png)
 
-![Two suggestions for continuing the scene, with the first inserted in the chat box. The settings entry is at the upper left of the panel.](docs/images/01-candidates.png)
+## What each character knows
 
-### Direct the next turn
-
-Set 「候选方向」 (Suggestion direction) to 「导演」 (Director). Under 「你想让这幕往哪里走？」 (Where should this scene go?), describe what you want to do. Then click 「生成候选」 or 「换一批候选」 (Generate another batch). In this scene, Xiaohe wants to ask Luqing about last night. The suggestion gives Luqing room to decide when to answer.
-
-![The Director field with a short request and the reply suggestion based on it.](docs/images/02-director.png)
-
-### Look up a memory and its source
-
-Click 「记忆」 (Memory), open 「人物」 (Characters), and choose 「心境与打算」 (Feelings and plans). Set 「谁的视角」 (Whose perspective) to 「芦青」 (Luqing). Expand the promise under 「尚待兑现」 (Still to fulfill), then use 「第 2 楼」 (Message 2) to jump to the original.
-
-![Luqing's concern and unfulfilled promise, each expanded to show the original wording from message 2.](docs/images/03-memory.png)
-
-The screenshots show the Storyleaf 1.0.0 interface using a fictional lighthouse chat and locally simulated model replies. The Chinese labels above match the shipped interface.
-
-[Changelog](CHANGELOG.md) · [Testing and reproduction](QA.md) · [Versioning](RELEASES.md) (in Chinese)
-
-## Using Storyleaf in chat
-
-- Start a new one-on-one chat after enabling the extension. You can also continue a chat already managed by Storyleaf. Older chats outside Storyleaf retain their existing behavior.
-- A suggestion card offers 「插入」 (Insert), 「复制」 (Copy), and 「发送」 (Send). Insert places the suggestion at the cursor. Inserting another card replaces the previously inserted suggestion and keeps the surrounding text. Once you edit inside an inserted suggestion, it becomes part of your own draft. The card's Send button submits that card and preserves any existing draft in the chat box.
-- If a story reply fails or is stopped, use 「重试正文」 (Retry reply) in Storyleaf. To regenerate the last completed reply, use the host's Regenerate command. Both keep the unsent draft.
-- Use 「正文提示」 (Story reply cue) to give the host character an instruction for a specific upcoming reply. Enter 1 for the next successful story reply. Suggestions, failed replies, and stopped replies you discard do not count. Regenerating a reply reuses its cue.
-- A Director brief can generate player suggestions or become a cue for the next story reply. Click 「设为下一条正文提示」 (Use for the next story reply) and send your next message normally. If a cue is already waiting, you can review it before replacing it.
-
-## Settings
-
-Click **「叙笺」 on the left above the chat box**, even with suggestions collapsed. Settings apply across chats for the current host account. A batch uses the values in effect when you start it.
-
-| UI label | What it controls |
+| In Memory | What you can look up |
 | --- | --- |
-| 「本轮人物依据」 (Character evidence) | Light, Standard, and Rich use up to 2, 5, or 7 entries from the current character's perspective. |
-| 「候选条数」 (Suggestion count) | Automatic, or up to 1–4 suggestions. Review can leave fewer cards. |
-| 「候选篇幅」 (Suggestion length) | Follow the scene, concise, or expanded. |
-| 「输出上限与长期文风」 (Output limits and ongoing style) | Set limits and style separately for player suggestions and story replies. Story replies follow the host defaults until you enable and save 「自定义正文回复」. |
+| Scene | The immediate situation, people and objects in view, and recent events. |
+| People | People this viewpoint encountered or heard about, evidence of a meeting, relationships and the last known sighting. |
+| Places & routes | Current location, previous visits, places mentioned in conversation, routes taken and changes to a passage. |
+| Plans & dates | Promises, their participants, conditions, timing and later outcomes. |
 
-Output limits accept 128–32768 tokens, subject to the host cap. Suggestion batches default to 2400 tokens. Each style field accepts up to 500 characters. Click 「保存输出与文风」 to save them. 「恢复默认」 resets these settings and keeps the memories already recorded.
+A shop's back gate may have been open yesterday. If only the shopkeeper sees it bolted today, the player could still walk to it. Once the player sees the boards, the next suggestion can take the closure into account. Open the source message to check a detail. Replacing, editing or deleting the source makes Storyleaf reconsider the memories that depend on it.
 
-## Perspective and continuity
+## Using Storyleaf with the host
 
-Open 「记忆」 to see the current scene, what each character knows, profiles, directional relationships, plot progress, or the original message behind a record. Choose the perspective first. A character profile and the subject of a relationship can be selected separately. Use 「交换方向」 to reverse a relationship. Expand a record for its source or use 「撤回判断」 (Withdraw interpretation) if the record is wrong. The original conversation remains available, and withdrawn records can be restored through 「工具 → 作者记事维护」.
+- Connect a supported Chat Completions provider in the host. Character replies use the host's character identity, preset and effective overrides. Player suggestions use applicable writing and formatting instructions. Drafting, reviewing and extracting evidence can use model tokens.
+- A one-off exception and an explicitly changed decision have different implications. Witnessed events, reported claims and private thoughts have different audiences. Model judgments can still be wrong; edit a suggestion or inspect the cited passage when continuity matters.
+- Several people can appear in a solo story. Native group chats and previously unmanaged conversations stay outside the extension's scope.
+- Mark author-only material with `[叙笺作者私密]…[/叙笺作者私密]`. World-info comments can restrict an entry to named readers, for example `[叙笺知情:Wren|Mara]`. Apply restrictions at each source that contains a secret.
 
-「心境与打算」 shows feelings, concerns, plans, promises, and experiences relevant to the selected character. 「剧情进展」 (Plot progress) shows supported events, current progress, open commitments, and choices left to the player. The health view is limited to the selected character's own knowledge. Existing stories can still draw on earlier supported material. The 「发给模型的材料」 view shows the prompt material registered by Storyleaf for the current writer. The host can also include its preset and other materials.
-
-By default story replies follow the host character, and suggestions are written for the player. Setting a separate story perspective changes the evidence used for those replies. If the protagonist is not in a scene, Storyleaf leaves their unseen experiences for the story to reveal. It does not fill in events based on real-world time.
-
-## Character cards, lorebooks, and model calls
-
-Storyleaf uses your host's Chat Completions connection for candidate generation, review, and memory work. A batch captures the preset, character prompt order, model, and connection when you click Generate. The host assembles prompts for the original run, review, and any retry. A private variable scope for suggestions can affect presets that depend on variables or macros from other extensions.
-
-- To keep author-only notes in a character-card field, wrap them in `[叙笺作者私密]…[/叙笺作者私密]`. Storyleaf filters the marked text when assembling story replies and suggestions.
-- For lorebook entries, add `[叙笺知情:芦青|阿苇]` to the entry comment to filter triggered material by character knowledge. Use `[叙笺仅组内:雁叔|芦青|白榆]` when both chat participants and the actual writer must be in the specified group. Use the exact names in the host and apply the rule wherever the same information appears.
-- 「本批调用」 (Batch calls) shows requests and timings for the batch. A candidate can propose a new action or a guess. When it relies on something that already happened, the review checks the source, the speaker, and the known facts.
-
-## Compatibility
-
-Storyleaf 1.0 was verified with ordinary one-on-one Chat Completions in SillyTavern 1.18.0 and TauriTavern 2.5.0, including non-streaming replies, regeneration, and swipes. In managed chats, it checks the host's prompt assembly files and blocks unknown versions, tool calls, continuation, and TauriTavern Agent mode. Group chats and standalone agents are outside this release's supported scope.
-
-[Upstream research](RESEARCH.md) · [Third-party attribution](THIRD_PARTY.md) (in Chinese)
+[Installation and rollback](INSTALL.en.md) · [Release notes](RELEASES.md) · [Acceptance and reproduction](QA.md) · [Credits and licensing](THIRD_PARTY.md)

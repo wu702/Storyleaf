@@ -35,7 +35,7 @@ test('mixed floor labels stay attached to their spans, including repeated words,
     assert.doesNotMatch(inner,/红线|黑箱/);
     assert.doesNotMatch(packet('小禾'),/耳语|去南窗|红线|黑箱/);
     const card=await candidateContext(c,store.snapshot(),false);
-    assert.deepEqual(card.playerWriting,{owner:'小禾',narration:'first',samples:[{floor:2,text:'我接条。'}]});
+    assert.deepEqual(card.playerWriting,{owner:'小禾',narration:'first',samples:[{floor:1,text:'我接条。'}]});
     assert.equal(card.authorReference.owner,'芦青');
     assert.doesNotMatch(JSON.stringify(card),/耳语|去南窗|红线|黑箱/);
     c.chat.push(msg('小禾','阿苇对你耳语时说了什么？',true));store.reconcile(3);
@@ -92,10 +92,12 @@ test('follow mode carries only the narration class of a private player floor, ne
     const c={name1:'小禾',name2:'芦青',chatMetadata:{},getCurrentChatId:()=>'候车',
         chat:[{name:'小禾',mes:'第一声钟后，我站在门口。门内只有阿苇能看见靛蓝票根。',is_user:true,extra:{}}]};
     const store=storyStore(()=>c);store.begin();
+    assert.equal((await candidateContext(c,store.snapshot(),false)).playerWriting.narration,'unknown');
+    c.chat.push({name:'芦青',mes:'“你好。”',extra:{}});store.reconcile(1);
     const data=await candidateContext(c,store.snapshot(),false);
     assert.equal(data.playerWriting.narration,'first');
     assert.doesNotMatch(JSON.stringify(data),/靛蓝票根|我站在门口/);
-    const cards=[{title:'询问',body:'小禾站到窗前，问了一句。'},{title:'等钟',body:'我想起她说过“小禾站到窗前”，决定等钟。'}];
+    const cards=[{title:'询问',body:'小禾站到窗前，问了一句。'},{title:'等钟',body:'我试着念出“小禾站到窗前”，决定等钟。'}];
     const ask=async(prompt,payload)=>{
         assert.match(payload.perspective,/以玩家第一人称/);
         return payload.cards?{decisions:cards.map((c,i)=>({id:i+1,verdict:'保留',basis:'新选择',quote:c.body}))}:{cards};

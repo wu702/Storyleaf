@@ -1,4 +1,5 @@
 import {journalLine} from './journal.js';
+import {spokenInput} from './attribution.js';
 import {focusedAnswer,expressionGuide} from './interior.js';
 import {responseFrame,inquiryRoutes,ownPlan} from './decision.js';
 
@@ -13,6 +14,7 @@ export function useWording(note,age) {
 export function completeUtterance(text,start,quote) {
     const pairs={'“':'”','「':'」','『':'』','‘':'’','"':'"'};
     const end=pairs[text[start-1]];
+    if (/只(?:听见|听到|听清)(?:了)?(?:半句|前半句|后半句|几个字)?[：:，,\s]*$/u.test(text.slice(Math.max(0,start-30),start-1))) return false;
     return !!end && text[start+quote.length]===end && !quote.includes(end);
 }
 
@@ -20,8 +22,15 @@ export function references(s,viewer,question,before=Infinity,priority=[]) {
     const end=before===Infinity?s.rows.length:s.rows.findLastIndex(r=>r.index<before)+1;
     const tail=s.rows.slice(Math.max(0,end-2),end);
     if (!tail.length) return {refs:[],partial:false};
-    const latest=tail.at(-1)?.text||'';
-    const previous=tail.at(-2)?.text.slice(-260)||'';
+    const visibleText=row=>{
+        if (!row) return '';
+        const recent=(s.notesAt?.(row)||[]).filter(n=>s.visible(n.id,viewer,before)).map(n=>n.quote);
+        const scene=s.sceneNotes?.(row,viewer,before)||[];
+        if (recent.length || scene.length) return [...new Set([...recent,...scene.map(n=>n.quote)])].join(' ');
+        return /只对|耳语|私语|心声|内心|心想|暗想|只听/u.test(row.text)?'':spokenInput(row.text,row.name,viewer);
+    };
+    const latest=visibleText(tail.at(-1));
+    const previous=visibleText(tail.at(-2)).slice(-260);
     const query=[previous,latest.slice(-740),question?.trim()===latest?'':question?.trim()].filter(Boolean).join(' ');
     const refs=[];let used=0;
     const hits=s.select(viewer,query,before);
@@ -33,7 +42,7 @@ export function references(s,viewer,question,before=Infinity,priority=[]) {
     for (const hit of [...priority,...anchors,...topical.filter(hit=>hit.score>0).slice(0,4),...hits]) {
         if (!selected.has(hit.note.id) || hit.score>selected.get(hit.note.id).score) selected.set(hit.note.id,hit);
     }
-    for (const {note:n,score} of selected.values()) {
+    for (const {note:n,score,historical} of selected.values()) {
         // A reply with nobody else identified supplies no independent route by
         // which the speaker could regain facts mentioned in that reply.
         if (n.audienceStatus==='未明') continue;
@@ -42,8 +51,11 @@ export function references(s,viewer,question,before=Infinity,priority=[]) {
         const start=n.quoteStart??r.text.indexOf(n.quote);
         if (start<0 || !r.text.startsWith(n.quote,start) ||
             (n.quoteStart===undefined && r.text.indexOf(n.quote,start+1)>=0)) continue;
-        const item={id:n.id,kind:n.kind,subject:n.subject,mode:n.mode,knowledge:n.knowledge,...(n.mode==='state' && evolving.has(n.kind)?{currentChange:true}:{}),
-            ...(n.mode==='state' && n.kind==='物品'?{item:n.subject}:{}),statement:journalLine(n),floor:r.index+1,author:r.name,
+        const prior=n.revises && s.visible(n.revises,viewer,before)?s.entry(n.revises)?.note:null;
+        const item={id:n.id,kind:n.kind,subject:n.subject,mode:n.mode,knowledge:n.knowledge,
+            ...(n.basis?{basis:n.basis}:{}),...(n.impact?{impact:n.impact}:{}),...(prior?{amendsFloor:s.lookup(prior.source)?.index}:{}),
+            ...(!historical && n.mode==='state' && evolving.has(n.kind)?{currentChange:true}:{}),
+            ...(n.mode==='state' && n.kind==='物品'?{item:n.subject}:{}),statement:(historical?'当时记录，现已结束或被改写 · ':'')+journalLine(n),historical:!!historical,floor:r.index,author:r.name,
             start,quote:n.quote,...(n.kind==='发言'?{value:n.value,whole:completeUtterance(r.text,start,n.quote)}:{}),speaker:n.speaker||undefined,speakerNamed:n.speakerNamed,target:n.target||undefined,condition:n.condition||undefined};
         if (!useWording(n,tail.at(-1).index-r.index)) {
             // Old, incidental wording is omitted from the wire. Keep only
@@ -80,7 +92,7 @@ export function characterSituation(s,actor,question,{other='',before=Infinity,pr
     const routes=precise?[]:inquiryRoutes(actor,question,refs,selection);
     const inquiry=routes.length?'可追查的线索：'+routes.map(r=>'第'+r.floor+'楼 · '+r.description).join('；')+
         '。按自己的目的、性格和关系决定是否行动。去问、推断和亲自查实分别写；对方愿意透露多少、能查到什么，等有实际回应或发现再确定。':'';
-    return {refs,partial,selection,plans,routes,inquiry,expression:expressionGuide(selection,actor,s.writing?.evidence)};
+    return {refs,partial,selection,plans,routes,inquiry,expression:expressionGuide(selection,actor,s.writing?.evidence,s,before)};
 }
 
 export function accountGuidance(question) {

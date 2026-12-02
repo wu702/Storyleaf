@@ -1,10 +1,12 @@
+import {uiText} from './i18n.js';
+import {usageText,duration} from './metrics.js';
 import {writingPreferences} from './preferences.js';
 import {NS,views,storyText} from './state.js';
 import {perspective} from './perspective.js';
 import {storyStore} from './store.js';
 import {spokenInput} from './attribution.js';
 import {characterSituation} from './situation.js';
-import {storyPrompt,candidateContext} from './context.js';
+import {storyPrompt,candidateContext,currentScene,writingFrame} from './context.js';
 import {candidates} from './candidates.js';
 import {extract} from './memory.js';
 import {categoryFor} from './genres.js';
@@ -19,13 +21,16 @@ export function connect(host,ui,input) {
     host.installPerspective?.(historyView);
     const life=new AbortController();
     const editor=protectEditor(input,() => store.active() ? store.current().id : '',life.signal);
+    const t=ui.t||((key,values)=>uiText('zh',key,values)), status=ui.status||(text=>text);
     const prefs=() => c().extensionSettings[NS] ??= {category:'context'};
     let panelPage=0, pageStarts=[null], panelKey='';
     let epoch=0, batch=0, cardRev='', cardList=[], busy=false, retrying=false, timer, story=null, lastStory=null, stopped=null, memJob=null;
-    let cardInfo='', memoryInfo='', storyInfo='', queued=Promise.resolve(), disposed=false;
+    let pendingFill=null, cardError='';
+    let cardInfo='', memoryInfo='', storyInfo='', disposed=false;
+    let pausedBackground=null,sceneAbort=null;
     const elapsed=t => ((performance.now()-t)/1000).toFixed(1)+' 秒';
     const errorText=e => String(e?.message || '请求失败').slice(0,110);
-    let failedSave=null, candidateBatch=null;
+    let failedSave=null, candidateBatch=null,cardEvidence=null;
     async function save() {
         const id=store.current()?.id, started=epoch;
         try {
@@ -39,89 +44,110 @@ export function connect(host,ui,input) {
             throw error;
         }
     }
-    function askFor(guard,ask=host.ask) {
-        return (...args) => {
-            const run=queued.then(() => {guard(); return ask(...args);});
-            queued=run.catch(() => {});
-            return run;
-        };
+    const foregroundActive=()=>busy || !!story || retrying || document.hidden;
+    function wakeBackground() {
+        const wake=pausedBackground;
+        pausedBackground=null;
+        wake?.();
     }
     function draw() {
+        if (disposed) return;
+        if (!foregroundActive()) wakeBackground();
         root.hidden=!store.active();
         if (root.hidden) return;
+        const language=prefs().uiLanguage||'auto';
+        if (ui.language?.(language)) panelKey='';
+        el('language').value=language;
         el('category').value=categoryFor(prefs().category);
         const writing=writingPreferences(prefs());
         for (const name of ['evidence','count','length']) el('pref-'+name).value=writing[name];
-        el('generate').textContent=cardList.length?'换一批候选':'生成候选';
+        el('generate').textContent=t(cardList.length?'换一批':'生成候选');
         el('generate').disabled=busy || retrying || !!story;
         el('cancel').hidden=!busy;el('generate').hidden=busy;
-        el('story-status').textContent=storyInfo;
-        el('card-status').textContent=cardInfo;
-        el('memory-status').textContent=memoryInfo;
+        el('story-status').textContent=status(storyInfo);
+        el('card-status').textContent=status(cardInfo);
+        el('memory-status').textContent=status(memoryInfo);
+        el('refill').hidden=!pendingFill || busy;
+        el('refill').disabled=retrying || !!story;
+        if (pendingFill) el('refill').textContent=status('补 '+Math.max(1,pendingFill.target-pendingFill.accepted.length)+' 张');
+        const alerts=[cardError,...[storyInfo,memoryInfo].filter(t=>/失败|未完成|尚未确认存盘/.test(t)).map(t=>t.split(' · 后台第')[0])];
+        el('run-error').textContent=alerts.filter(Boolean).map(status).join('　');
+        el('pov').value=store.current().playerPov||'follow';
         const director=el('category').value==='director';
         el('director-apply').hidden=!director;
         el('direction-help').hidden=!director;
-        el('brief-label').textContent=director?'你想让这幕往哪里走？':'这批玩家候选的要求';
-        el('direction').placeholder=director?'例如，我想问起昨晚的误会，但让她自己决定说多少。':'例如用第三人称，接着问下一班';
+        el('brief-label').textContent=t(director?'导演意图':'本批要求');
+        el('direction').placeholder=t(director?'例如，我想问起昨晚的误会，但让她自己决定说多少。':'例如用第三人称，接着问下一班');
         if (director) el('brief').open=true;
         const m=c().chat.at(-1);
         el('keep').hidden=!m?.extra?.[NS]?.partial;
         el('story').hidden=!!story || !m || !!m.is_system || (!m.is_user && !!storyText(m));
         el('story').disabled=busy || retrying;
-        ui.setSendBusy?.(busy || retrying || !!story);
+        ui.setSendBusy?.(retrying || !!story || (busy && !pendingFill?.accepted.length));
         const snap=store.snapshot(), cue=store.current().foreshadow;
-        el('cue-state').textContent=cue ? ({due:'下次有效回复',waiting:'待触发',done:'已过触发楼',stale:'来源已改变'}[snap.cue]+' · '+cue.text) : '';
+        el('player-heading').textContent=t('为{name}拟回复',{name:c().name1||t('玩家')});
+        const note=el('pov-note');
+        if (el('pov').value==='follow') {
+            const frame=writingFrame(snap.rows,c().name1||'玩家',c().name2||'角色','',Infinity,snap.voiceRevision);
+            note.textContent=t(({'awaiting-exchange':'开场就能生成候选。你发言、角色回复后，才开始从你亲写的旁白判断人称。也可在「本批要求」里手选。',
+                'no-narration':'尚无可判断人称的玩家旁白。可以照常生成，或在「本批要求」里手选。'})[frame.playerPovState]||'');
+        } else note.textContent='';
+        note.hidden=!note.textContent;
+        el('cue-state').textContent=cue ? (t({due:'下次有效回复',waiting:'待触发',done:'已过触发楼',stale:'来源已改变'}[snap.cue])+' · '+cue.text) : '';
         el('disarm').hidden=!cue;
         el('cue-entry').classList?.toggle('tw-armed',!!cue && ['waiting','due'].includes(snap.cue));
         if (!el('memory').open) return;
         {
             const focus=store.current().focus?.trim()||c().name2;
-            const names=[...new Set([focus,c().name1,c().name2,...snap.people()])].filter(Boolean);
-            ui.people?.(names,focus);
-            const viewer=el('viewer').value||focus, view=el('view').value;
+            const view=el('view').value, lens=el('viewer').value||focus;
+            const others=el('view').dataset.group==='维护'?snap.people():(snap.cast?.(lens)||[]).map(p=>p.name);
+            const names=[...new Set([lens,c().name1,c().name2,...others])].filter(Boolean);
+            ui.people?.(names,lens);
+            const viewer=el('viewer').value||lens;
             const profile=view==='人物档案', relation=view==='人物关系', journal=chartViews.has(view);
-            const audit=view==='维护';
-            el('viewer-field').hidden=audit;
-            el('view-description').textContent=({
-                '总览':viewer+'掌握的现场、自己的近况及未完事项',
-                '现场':viewer+'已知的在场者、地点、物件和近期行动',
-                '人物档案':viewer+'了解的这位人物的习惯、喜好、能力和近况',
-                '人物关系':viewer+'有依据了解的单向关系',
-                '摘要':viewer+'经历或得知的剧情进展',
-                '地图':viewer+'已知的地点记录',
-                '当前注入':'这里能看叙笺为正文准备的材料。真正发送时，酒馆还会合入本轮提示和预设。',
-                '心境':viewer+'最近的感受、仍在意的事，以及当前话题可能触动的经历。展开可核对原楼。',
-                '健康':viewer+'自身已记录的健康状况',
-                '日历':viewer+'已知的时间与约定',
-                '人物知情':viewer+'亲历、听说或推测的记录，逐条标明来源',
-                '逐楼':viewer+'可使用的原楼依据',
-                '维护':'作者可检查所有人物的记事、重试失败记录，也可核对哪些判断已经撤回。'
-            })[view]||'';
+            el('viewer-field').hidden=false;
+            el('view-description').textContent=t(({
+                '总览':'{name}掌握的现场与最近进展','人物档案':'{name}了解的人物记录与变化','人物关系':'{name}有依据了解的单向关系',
+                '心境':'{name}最近的感受、心事与打算','地图':'{name}已知的位置、旧地与通行条件','日历':'{name}已知的约定、进展与时间',
+                '逐楼':'{name}可核对的原楼依据','人物知情':'{name}亲历、听说或推测的记录','维护':'按所选人物核对本线记事、撤回或恢复判断。'
+            })[view]||'',{name:viewer});
             el('subject-field').hidden=!profile && !relation;
-            el('subject-label').textContent=relation?'从谁出发':'档案人物';
+            el('subject-label').textContent=t(relation?'从谁出发':'档案人物');
             el('subject').setAttribute('aria-label',el('subject-label').textContent);
             el('target-field').hidden=!relation;
-            if (profile || relation) ui.selectPeople('subject',names,viewer);
+            // Authors choose a lens from the full cast. Within that lens only
+            // show people this viewer can identify from their own evidence.
+            const knownNames=(profile||relation)?[...new Set([viewer,...(snap.cast?.(viewer)||[]).map(person=>person.name)])]:[];
+            if (profile || relation) ui.selectPeople('subject',knownNames,viewer);
             const subject=el('subject').value;
-            if (relation) ui.selectPeople('target',names.filter(name=>name!==subject),names.find(name=>name!==subject));
+            if (relation) ui.selectPeople('target',knownNames.filter(name=>name!==subject),knownNames.find(name=>name!==subject));
+            const person=profile?snap.person?.(viewer,subject):null;
+            const personText=[person?.status && t(person.status),person?.aliases?.length && t('别名 {names}',{names:person.aliases.join(' / ')})].filter(Boolean).join(' · ');
+            el('person-summary').textContent=personText;el('person-summary').hidden=!personText;
             const target=relation?el('target').value:'';
-            const injection=view==='当前注入'?host.injection?.():null;
-            const key=JSON.stringify([snap.session,snap.revision,viewer,view,subject,target,panelPage,injection?.revision]);
+            const key=JSON.stringify([snap.session,snap.revision,viewer,view,subject,target,panelPage,language]);
             if (key===panelKey) return;
             panelKey=key;
             let result;
-            if (view==='当前注入') {
-                const text=injection?.actor===viewer?injection.text:'';
-                ui.injection?.(viewer,injection?.actor,text);
-                el('older').disabled=el('newer').disabled=true;
-                return;
-            }
             let situation;
             if (view==='心境' || (view==='总览' && panelPage===0)) {
                 const last=snap.rows.at(-1), question=last?.user?spokenInput(last.text,last.name,viewer):'';
                 situation=characterSituation(snap,viewer,question,{other:viewer===c().name1?c().name2:c().name1,includePlans:view==='总览'});
             }
-            if (view==='心境') {
+            const recentScene=(view==='现场' || view==='总览') && panelPage===0
+                ?currentScene(snap,viewer,c().name1,c().name2).map(item=>{
+                    const source=snap.rowAt(item.floor);
+                    if (!source) return null;
+                    const stored=item.id && snap.entry(item.id)?.note;
+                    return stored || {id:source.id+'@'+item.start,source:source.id,sourceRevision:source.rev,
+                        subject:item.subject,kind:item.kind,known:[viewer],knowledge:item.knowledge,speaker:item.speaker,
+                        quote:item.quote||item.gist,value:item.quote||item.gist||item.statement,sceneOnly:true};
+                }).filter(Boolean):[];
+            if (view==='地图') {
+                result=store.locations(viewer,panelPage);
+            } else if (view==='日历') {
+                result=store.journal('日历',viewer,'','',panelPage);
+            } else if (view==='心境') {
                 const selected=situation.selection;
                 const groups=[];
                 const used=new Set();
@@ -133,7 +159,7 @@ export function connect(host,ui,input) {
                     .sort((a,b)=>snap.lookup(b.source).index-snap.lookup(a.source).index).slice(0,12);
                 if (recent.length) groups.push({title:'其他心境记录',items:recent});
                 result={groups};
-            } else result=journal?store.journal(view,viewer,subject,target,panelPage):store.page(audit?'逐楼':view,pageStarts[panelPage],audit?null:viewer);
+            } else result=journal?store.journal(view==='总览'?'现场总览':view,viewer,subject,target,panelPage):store.page(view,pageStarts[panelPage],viewer);
             if (view==='总览' && panelPage===0) {
                 const {selection:frame,plans,routes}=situation;
                 const leads=routes.map(r=>({...snap.entry(r.id).note,display:r.kind}));
@@ -143,6 +169,9 @@ export function connect(host,ui,input) {
                 if (plans.length) groups.unshift({title:'自己的安排',items:plans});
                 const visibleFrame=frame.filter(row=>!plans.some(n=>n.id===row.n.id));
                 if (visibleFrame.length) groups.unshift({title:'影响此刻选择',items:visibleFrame.map(row=>({...row.n,display:row.label}))});
+                const front=['本轮变化'];
+                groups.sort((a,b)=>(front.includes(a.title)?0:1)-(front.includes(b.title)?0:1));
+                if (recentScene.length) groups.unshift({title:'眼前',items:recentScene.slice(0,5)});
                 result={...result,groups};
             }
             pageStarts[panelPage+1]=result.next;
@@ -151,7 +180,7 @@ export function connect(host,ui,input) {
             const groups=result.groups||[{items:result.notes}];
             const evidence=id=>{
                 const n=snap.entry(id)?.note;
-                if (n && (audit || snap.visible(id,viewer))) return n;
+                if (n && snap.visible(id,viewer)) return n;
             };
             ui.records(groups,snap.lookup,host.locate,async note=>{
                 const e=snap.entry(note.id);
@@ -168,44 +197,55 @@ export function connect(host,ui,input) {
         // Once generation starts, the host interceptor owns the per-turn
         // projection. A late ledger commit must not restore the default actor.
         if (story) return;
-        const actor=store.active()?(store.current().focus?.trim()||c().name2):'';
+        const actor=store.active()?c().name2:'';
         host.inject(actor?storyPrompt(store.snapshot(),store.current(),actor):'',actor);
     }
     function invalidateCards() {
+        sceneAbort?.abort();
         candidateBatch?.cancel();
-        batch++; busy=false; cardRev=''; cardList=[]; cardInfo=''; ui.cards([]);ui.timings?.([]);
+        batch++; pendingFill=null;cardError='';busy=false; cardEvidence=null; cardRev=''; cardList=[]; cardInfo='';ui.cards([]);root.classList?.remove('tw-batch');
     }
     function schedule() {
         clearTimeout(timer);
         if (!disposed && store.active()) timer=setTimeout(() => pump().catch(e => {memoryInfo='存盘或记事失败 '+errorText(e);draw();}),700);
     }
-    async function pump(requested) {
-        if (!store.active() || story || retrying || memJob || (busy && !requested) || document.hidden) return;
+    async function pump() {
+        if (!store.active() || foregroundActive() || memJob) return;
         const snap=store.snapshot();
         // The greeting stays available verbatim. Start extraction with a completed exchange.
-        const row=requested||store.next();
+        const row=store.next();
         if (!row) return;
         const sources=store.sources(row);
         const query=sources.slice(-3).map(r=>r.text.slice(-500)).join(' ');
         const token=store.token(row,query);
-        const job={epoch,token};job.done=new Promise(resolve=>{job.finish=resolve;});memJob=job;
+        const receipts=[];
+        const job={abort:new AbortController(),epoch};memJob=job;
         const guard=()=>{if (disposed || job.epoch!==epoch || !store.matches(token)) throw Error('来源已改变');};
         const start=performance.now();
         const prior=token.read.map(id=>snap.entry(id).note);
-        memoryInfo='正在记第 '+(row.index+1)+' 楼';draw();
+        memoryInfo='正在记第 '+row.index+' 楼';draw();
         try {
             let result;
             try {
-                const verified=await extract(askFor(guard),[],sources,prior,guard);
+                const verified=await extract(async(system,data,budget)=>{
+                    guard();
+                    while (foregroundActive()) {
+                        await new Promise(resolve=>{pausedBackground=resolve;});
+                        guard();
+                    }
+                    return host.ask(system,data,budget,usage=>receipts.push(usage),job.abort.signal);
+                },[],sources,prior,guard,snap.submittedTo);
                 result={status:'done',...verified};
             } catch(e) {result={status:'failed',notes:[],error:errorText(e)};}
-            guard();
+            if (disposed || job.epoch!==epoch || !store.matches(token)) return;
             if (store.commit(token,result)) {
-                if (cardRev) invalidateCards();inject();
+                if(cardEvidence && !cardEvidence(store.snapshot())) invalidateCards();
+                inject();
                 await save(); if (disposed || job.epoch!==epoch) return;
-                memoryInfo=result.status==='done' ? '记事 '+elapsed(start)+(result.rejected?' · 未采信 '+result.rejected+' 条':'') : '第 '+(row.index+1)+' 楼记事失败，可在作者记事维护中重试';
+                memoryInfo=result.status==='done' ? '记事 '+elapsed(start)+(result.rejected?' · 未采信 '+result.rejected+' 条':'') : '第 '+row.index+' 楼记事失败，可在作者记事维护中重试';
+                memoryInfo+=' · 后台第 '+row.index+' 楼 · '+usageText(receipts);
             }
-        } finally {job.finish();if (memJob===job) {memJob=null;draw();schedule();}}
+        } finally {if (memJob===job) {memJob=null;if (!disposed) {draw();schedule();}}}
     }
     function markStoppedOutput() {
         if (!stopped || stopped.epoch!==epoch) return false;
@@ -219,14 +259,15 @@ export function connect(host,ui,input) {
         if (!store.active()) return;
         if (markStoppedOutput()) void save().catch(e=>{storyInfo='截停标记存盘失败 '+errorText(e);draw();});
         store.reconcile(index,structural);
-        if (cardRev && store.snapshot().revision!==cardRev) invalidateCards();
+        if (cardRev && store.snapshot().timeline!==cardRev) invalidateCards();
         inject();draw();schedule();
     }
     function switched() {
-        historyView.invalidate();
+        historyView.invalidate();historyView.clearTrace();
+        memJob?.abort.abort();wakeBackground();
         epoch++; clearTimeout(timer); memJob=null; story=null; lastStory=null; stopped=null; retrying=false; memoryInfo='';storyInfo='';
         failedSave=null;el('save-retry').hidden=true;store.reset();panelPage=0;pageStarts=[null];panelKey='';
-        ui.resetNavigation?.();
+        ui.resetNavigation?.();ui.timings?.([]);
         for (const field of ['viewer','subject','target']) el(field)?.replaceChildren?.();el('focus').value=store.active()?(store.current().focus||''):'';
         ui.leaveMemory?.();
         el('viewer').value='';
@@ -234,79 +275,120 @@ export function connect(host,ui,input) {
         editor.switchTo(store.active()?store.current().id:'');
         inject();draw();schedule();
     }
-    async function generate() {
-        if (!store.active() || busy || story || retrying) return;
-        let snap=store.snapshot();
-        const id=++batch, setting={category:prefs().category,pov:'follow',direction:el('direction').value.trim(),previous:cardList,
-            language:languageGuide(snap.rows),writing:writingPreferences(prefs())};
+    async function generate(refill=false) {
+        if (!store.active() || busy || story || retrying || (refill && !pendingFill)) return;
+        let snap=(refill && pendingFill.snapshot)||store.snapshot();
+        const setting=refill?pendingFill.setting:{category:prefs().category,pov:el('pov').value||'follow',
+            direction:el('direction').value.trim(),previous:cardList,language:languageGuide(snap.rows),writing:writingPreferences(prefs())};
         if (setting.category==='director' && !setting.direction) {
             cardInfo='请先写导演意图';draw();el('direction').focus();return;
         }
-        const guard=() => {if (disposed || id!==batch || !store.matches(snap,true)) throw Error('现场已更新');};
-        cardRev='';busy=true;cardInfo=cardList.length?'正在换一批候选':'正在生成候选';draw();
-        const start=performance.now();
+        const run=refill?pendingFill:{setting,player:c().name1,character:c().name2,accepted:[],attemptedPlans:new Set(),target:Number(setting.writing.count)||1,
+            calls:[],stages:{现场取材:0,起草:0,审卡:0,补写:0},elapsed:0,availableMs:null};
+        const id=++batch, start=performance.now();
+        const localRead=new AbortController();sceneAbort=localRead;
+        const guard=()=>{if (disposed || id!==batch || c().name1!==run.player || c().name2!==run.character ||
+            !store.matches(snap,true)) throw Error('现场已更新');};
+        const progress=()=>run.accepted.length?'已出 '+run.accepted.length+'/'+run.target+' 张，正在补 '+(run.target-run.accepted.length)+' 张':
+            refill?'正在补卡':'正在生成候选';
+        pendingFill=run;busy=true;cardError='';cardInfo=progress();cardRev=snap.timeline;
+        root.classList?.toggle('tw-batch',run.target>1);run.status='生成中';run.started=start;
+        const show=()=>{if (id===batch) ui.timings?.(run.calls,{...run,elapsedMs:run.elapsed+(busy?performance.now()-start:0)});};
         let native;
-        try {
-            const timings=[];
-            ui.timings?.(timings);
-            native=host.startCandidateBatch(phase=>{
-                if (id!==batch) return;
-                const call={phase},at=performance.now();
-                timings.push(call);
-                cardInfo='正在'+phase+' · 第 '+timings.length+' 次请求';
-                ui.timings?.(timings);draw();
-                return ()=>{
-                    if (id!==batch) return;
-                    call.duration=elapsed(at);
-                    ui.timings?.(timings);
-                };
-            });
-            candidateBatch=native;
-            const pending=snap.rows.at(-1);
-            if (memJob) await memJob.done;
-            if (id!==batch || store.current()?.id!==snap.session) return;
-            if (pending && pending.index>0 && !pending.user && !store.snapshot().records[pending.id] &&
-                store.snapshot().rows.at(-1)?.rev===pending.rev) {
-                cardInfo='正在核对上一轮现场';draw();
-                await pump(pending);
-            }
-            if (id!==batch || store.current()?.id!==snap.session) return;
-            if (store.snapshot().rows.at(-1)?.rev!==pending?.rev) throw Error('现场已更新，请重新生成');
-            snap=store.snapshot();
-            cardRev=snap.revision;
-            const context=await candidateContext(c(),{...snap,writing:setting.writing},false,setting.direction,historyView.lore());guard();
-            if (pending && !pending.user && pending.index>0 && snap.records[pending.id]?.status!=='done') {
-                context.partial=true;
-                context.pendingScene='上一轮尚无完整记事，只接可见依据，不推进依赖未知场景的新动作。';
-            }
-            const result=await candidates(askFor(guard,(system,data,budget)=>native.ask(system,data,budget,guard)),context,setting,guard);guard();
-            if (!result.keep.length) {
-                const reasons=Object.entries(result.counts).filter(([,n])=>n).map(([k,n])=>k+' '+n).join('、');
-                cardInfo=[result.retried?'补写后仍无可用候选':'这次没有可用候选',result.reason || reasons,
-                    !result.reason && !reasons && '模型未给出符合当前条件的文本',cardList.length && '已保留上批'].filter(Boolean).join(' · ');
-                return;
-            }
-            cardList=result.keep;
-            if (setting.category!=='director' && el('direction').value.trim()===setting.direction) el('direction').value='';
-            ui.cards(result.keep,{
+        function present(list,pov) {
+            guard();
+            run.accepted=list;cardList=list;
+            run.availableMs??=run.elapsed+performance.now()-start;
+            ui.cards(list,{
                 async copy(card) {
                     if (!store.matches(snap,true)) return;
                     const copied=await copyText(card.body);
-                    if (!store.matches(snap,true)) return;
-                    cardInfo=copied?'已复制候选':'无法访问剪贴板，可插入草稿';draw();
+                    if (store.matches(snap,true)) {cardInfo=copied?'已复制候选':'可选中全文，使用系统复制。';draw();}
+                    return copied;
                 },
                 insert(card) {
-                    if (store.matches(snap,true) && editor.insert(card,result.pov)) {ui.afterPick();cardInfo='已插入草稿';draw();}
+                    if (store.matches(snap,true) && editor.insert(card,pov)) {ui.afterPick();cardInfo='已插入草稿';draw();}
                 },
-                send(card) {return sendCard(card,result.pov,snap);},
+                send(card) {return sendCard(card,pov,snap);},
             });
-            ui.revealCards?.();
-            cardInfo=(result.retried?'补写后可用 ':'可用 ')+cardList.length+' 条 · '+views[result.pov][0]+' · '+elapsed(start);
-        } catch(e) {if(id===batch) cardInfo='候选未完成 · '+errorText(e);}
-        finally {native?.dispose();if(candidateBatch===native) candidateBatch=null;if(id===batch) busy=false;draw();schedule();}
+            cardInfo=list.length<run.target?progress():'可用 '+list.length+' 张';
+            show();draw();
+        }
+        try {
+            show();draw();
+            native=host.startCandidateBatch(phase=>{
+                if (id!==batch) return;
+                const call={phase},at=performance.now();
+                run.calls.push(call);cardInfo=progress();show();draw();
+                return usage=>{call.usage=usage;call.duration=duration(performance.now()-at);show();};
+            },run.presetSnapshot);
+            run.presetSnapshot=native.presetSnapshot;
+            candidateBatch=native;
+            const readScene=async(system,data,budget)=>{
+                const call={phase:'现场取材'},at=performance.now();
+                run.calls.push(call);show();
+                try {guard();return await host.ask(system,data,budget,usage=>{call.usage=usage;},localRead.signal);}
+                finally {call.duration=duration(performance.now()-at);show();}
+            };
+            if (!run.context) {
+                await store.prepareScene(c().name1,Infinity,null,readScene,guard,setting.direction);
+                guard();snap=store.snapshot();
+                const context=await candidateContext(c(),{...snap,writing:setting.writing},false,setting.direction,host.candidateLore);
+                guard();run.snapshot=snap;run.context=context;
+                run.stages.现场取材+=performance.now()-start;
+            }
+            const context=run.context;
+            const visibleGuard=()=>{
+                guard();
+                const now=store.snapshot();
+                if(now.revision!==snap.revision && !context.stillVisible(now)) throw Error('取材依据已改变，请重新生成');
+            };
+            visibleGuard();cardEvidence=context.stillVisible;
+            const result=await candidates(async(system,data,budget)=>{
+                const phase=Array.isArray(data.cards)?'审卡':data.repair?'补写':'起草',at=performance.now();
+                try {
+                    visibleGuard();
+                    const reply=await native.ask(system,data,budget,visibleGuard);visibleGuard();
+                    return reply;
+                } finally {run.stages[phase]+=performance.now()-at;show();}
+            },context,{...setting,refill,accepted:run.accepted,attemptedPlans:run.attemptedPlans},visibleGuard,present);
+            visibleGuard();
+            if (result.complete) {
+                run.status='已完成 · '+run.accepted.length+' 张';
+                pendingFill=null;cardInfo='可用 '+cardList.length+' 张';
+                if (setting.category!=='director' && el('direction').value.trim()===setting.direction) el('direction').value='';
+            } else {
+                run.status='待补写';cardInfo='已出 '+run.accepted.length+'/'+run.target+' 张';
+                const reasons=Object.entries(result.counts).filter(([,n])=>n).map(([k,n])=>k+' '+n).join('、');
+                cardError=result.reason || (reasons?'未通过审卡 · '+reasons:'本轮未收到更多有效草稿');
+                if (!run.accepted.length && cardList.length) cardError+='，上批已保留';
+            }
+        } catch(e) {
+            if (id===batch) {run.status='未完成';cardInfo='已出 '+run.accepted.length+'/'+run.target+' 张';cardError='候选未完成 · '+errorText(e)+(!run.accepted.length && cardList.length?'，上批已保留':'');}
+        } finally {
+            if (sceneAbort===localRead) sceneAbort=null;
+            native?.dispose();if(candidateBatch===native) candidateBatch=null;
+            if(id===batch) {run.elapsed+=performance.now()-start;busy=false;show();draw();schedule();}
+        }
+    }
+    function stopBatch() {
+        if (!busy) return;
+        const run=pendingFill;
+        if (run) {
+            run.elapsed+=performance.now()-run.started;run.status='已停止 · '+run.accepted.length+' 张可用';
+            ui.timings?.(run.calls,{...run,elapsedMs:run.elapsed});
+        }
+        sceneAbort?.abort();
+        candidateBatch?.cancel();batch++;busy=false;cardError='';
+        cardInfo=pendingFill?.accepted.length?'已出 '+pendingFill.accepted.length+'/'+pendingFill.target+' 张':'已停止本批';
+        draw();schedule();
     }
     async function sendCard(card,pov,snap) {
-        if (disposed || story || retrying || busy || !store.matches(snap,true) || card.body.trimStart().startsWith('/')) return;
+        if (disposed || story || retrying || !store.matches(snap,true) || card.body.trimStart().startsWith('/')) return;
+        if (busy) {
+            if (!pendingFill?.accepted.includes(card)) return;
+            stopBatch();
+        }
         const ticket=editor.stageDirect(card,pov);
         if (!ticket) return;
         const started=epoch;
@@ -324,8 +406,16 @@ export function connect(host,ui,input) {
             }
         }
     }
-    el('generate').onclick=generate;
-    el('cancel').onclick=() => {candidateBatch?.cancel();batch++;busy=false;ui.timings?.([]);cardInfo='已停止本批';draw();schedule();};
+    el('generate').onclick=()=>generate();
+    el('refill').onclick=()=>generate(true);
+    el('cancel').onclick=stopBatch;
+    el('pov').onchange=async()=>{
+        const pov=el('pov').value;
+        if (!store.active() || !Object.hasOwn(views,pov)) return;
+        store.current().playerPov=pov;
+        invalidateCards();draw();
+        try {await save();} catch { /* the journal contains the save retry */ }
+    };
     el('story').onclick=async() => {
         if (story || retrying || busy || el('story').hidden) return;
         const started=epoch;
@@ -356,6 +446,12 @@ export function connect(host,ui,input) {
         el('body-fields').hidden=!enabled;el('body-fields').disabled=!enabled;
     }
     el('pref-customBody').onchange=showBodyFields;
+    root.addEventListener?.('storyleaf-language',()=>{panelKey='';draw();});
+    el('language').onchange=()=>{
+        const value=el('language').value;
+        prefs().uiLanguage=['zh','en'].includes(value)?value:'auto';
+        c().saveSettingsDebounced();panelKey='';draw();
+    };
     function showAdvanced() {
         const writing=writingPreferences(prefs());
         el('pref-customBody').checked=!!writing.customBody;showBodyFields();
@@ -367,19 +463,19 @@ export function connect(host,ui,input) {
         const next={...prefs(),customBody:el('pref-customBody').checked};
         for (const key of advancedFields) {
             const field=el('pref-'+key);
-            if (!field.reportValidity()) {el('pref-status').textContent='上限可留空，或填 128–32768 的整数。';return;}
+            if (!field.reportValidity()) {el('pref-status').textContent=t('上限可留空，或填 128–32768 的整数。');return;}
             next[key]=field.value;
         }
-        saveWriting(next);showAdvanced();el('pref-status').textContent='已保存，下次生成生效。';
+        saveWriting(next);showAdvanced();el('pref-status').textContent=t('已保存，下次生成生效。');
     };
-    el('pref-reset').onclick=()=>{saveWriting({});showAdvanced();el('pref-status').textContent='已恢复默认。';};
+    el('pref-reset').onclick=()=>{saveWriting({});showAdvanced();el('pref-status').textContent=t('已恢复默认。');};
     el('category').onchange=() => {prefs().category=el('category').value;invalidateCards();c().saveSettingsDebounced();draw();};
     el('director-apply').onclick=async()=>{
         const text=el('direction').value.trim();
         if (!text || text.length>500) {cardInfo='请填写 1–500 字导演意图';draw();return;}
         if (store.current()?.foreshadow && ['waiting','due'].includes(store.snapshot().cue)) {
             el('cue-text').value=text;el('cue-turn').value='1';el('cue-entry').click();
-            el('cue-error').textContent='已有待用提示。点「设定提示」会替换为这条导演意图。';return;
+            el('cue-error').textContent=t('已有待用提示。点「设定提示」会替换为这条导演意图。');return;
         }
         if (store.arm(text,1)) {
             el('cue-text').value=text;el('cue-turn').value='1';cardInfo='导演意图已设为下一条正文提示';inject();draw();
@@ -388,7 +484,7 @@ export function connect(host,ui,input) {
     };
     for (const key of ['arm','disarm']) el(key).onclick=async() => {
         const text=el('cue-text').value.trim(), after=Number(el('cue-turn').value);
-        if (key==='arm' && (!text || text.length>500 || !Number.isInteger(after) || after<1 || after>20)) {el('cue-error').textContent='请填写 1–500 字，回复序号为 1–20。';return;}
+        if (key==='arm' && (!text || text.length>500 || !Number.isInteger(after) || after<1 || after>20)) {el('cue-error').textContent=t('请填写 1–500 字，回复序号为 1–20。');return;}
         if (store.arm(key==='arm'?text:'',after)) {
             inject();draw();ui.closeCue?.();
             try {await save();} catch { /* save exposes the affected chat and retry action */ }
@@ -403,15 +499,26 @@ export function connect(host,ui,input) {
         el('subject').value=b;ui.selectPeople('target',[...el('subject').options].map(o=>o.value).filter(n=>n!==b),a,a);resetPage();};
     el('older').onclick=()=>{panelPage++;el('records').closest?.('.tw-memory-scroll')?.scrollTo?.(0,0);draw();};
     el('newer').onclick=()=>{panelPage=Math.max(0,panelPage-1);el('records').closest?.('.tw-memory-scroll')?.scrollTo?.(0,0);draw();};
-    el('focus').onchange=async()=>{historyView.invalidate();store.current().focus=el('focus').value.trim().slice(0,80);invalidateCards();inject();draw();await save();};
+    el('focus').onchange=async()=>{
+        store.current().focus=el('focus').value.trim().slice(0,80);
+        el('viewer').replaceChildren?.();resetPage();await save();
+    };
     el('save-retry').onclick=async()=>{
         if (failedSave!==store.current()?.id) return;
         try {await save();memoryInfo='记事已重新存盘';draw();} catch { /* save exposes retry */ }
     };
-    for (const key of ['MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_SWIPED','WORLDINFO_UPDATED','WORLDINFO_SETTINGS_UPDATED']) host.on(key,historyView.invalidate);
+    for (const key of ['MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_SWIPED']) host.on(key,historyView.invalidate);
+    for (const key of ['WORLDINFO_UPDATED','WORLDINFO_SETTINGS_UPDATED','CHARACTER_EDITED','PERSONA_CHANGED','PERSONA_UPDATED','PERSONA_RENAMED','PERSONA_DELETED']) {
+        host.on(key,()=>{
+            if (!store.active()) return;
+            historyView.invalidate();historyView.clearTrace();invalidateCards();panelKey='';
+            inject();draw();
+        });
+    }
     host.on('MESSAGE_UPDATED',i=>historyView.updated(i));
     host.on('CHAT_CHANGED',switched);
     host.on('CHAT_CREATED',async() => {if (store.begin()) {switched();await save();}});
+    host.on('IMPERSONATE_READY',text=>editor.hostDraft(text));
     host.on('MESSAGE_SENT',i => {
         if (!store.active()) return;
         const m=c().chat[i]; if (m) {store.noteDraft(m,story?.picked || editor.picked);editor.sent(m.mes);}
@@ -424,17 +531,23 @@ export function connect(host,ui,input) {
     });
     host.on('GENERATION_STARTED',(type,_args,dry) => {
         if (dry || ['quiet','impersonate'].includes(type) || !store.active()) return;
+        historyView.clearTrace();
         store.reconcile(c().chat.length-1);inject();
         const chat=c().chat; stopped=null;
         story={epoch,length:chat.length,lastMessage:chat.at(-1),last:chat.at(-1)?.mes,picked:editor.picked,start:performance.now()};
         editor.beforeSend();lastStory=story;storyInfo=type==='regenerate'?'正在重新生成正文':'正在生成正文';clearTimeout(timer);draw();
     });
-    host.on('STREAM_TOKEN_RECEIVED',() => {if(story && !story.first) story.first=elapsed(story.start);});
+    host.on('STREAM_TOKEN_RECEIVED',text => {if(story && !story.first && typeof text==='string' && text.trim()) story.first=elapsed(story.start);});
     host.on('GENERATION_ENDED',() => {
         if (!story) return;
         const chat=c().chat, m=chat.at(-1);
         const completedBody=!m?.is_user && storyText(m) && (story.received || chat.length>story.length || m!==story.lastMessage || m.mes!==story.last);
         storyInfo=completedBody?'正文已生成 · '+elapsed(story.start)+(story.first?' · 首段 '+story.first:''):'正文未完成';
+        if (completedBody) {
+            storyInfo+=' · 正文 '+usageText([m.extra?.usage??m.extra?.prompt_cache]);
+            const read=historyView.trace()?.reading;
+            if (read) storyInfo+=' · 正文取材 '+duration(read.ms)+' · '+usageText(read.receipts);
+        }
         const completed=story;
         setTimeout(() => {if (lastStory===completed) lastStory=null;},0);
         editor.afterSend();story=null;changed(c().chat.length-1);
@@ -448,8 +561,8 @@ export function connect(host,ui,input) {
         if (changedTail || m?.is_user) stopped={epoch,index:m?.is_user ? chat.length : chat.length-1};
         editor.afterSend();story=null;lastStory=null;storyInfo='正文已截停';changed(c().chat.length-1);
     });
-    document.addEventListener('visibilitychange',() => {if (!document.hidden) schedule();},{signal:life.signal});
+    document.addEventListener('visibilitychange',()=>{if (!document.hidden) {if (!foregroundActive()) wakeBackground();schedule();}},{signal:life.signal});
     switched();
-    return () => {disposed=true;candidateBatch?.cancel();epoch++;batch++;clearTimeout(timer);life.abort();host.dispose();ui.dispose?.();root.remove();};
+    return () => {disposed=true;epoch++;batch++;sceneAbort?.abort();memJob?.abort.abort();wakeBackground();candidateBatch?.cancel();clearTimeout(timer);life.abort();host.dispose();ui.dispose?.();root.remove();};
 }
 

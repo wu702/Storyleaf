@@ -109,7 +109,7 @@ test('220 floors preserve distant relevant episodes, bounded input and shared li
     for(const [i,r] of rows.entries())s.commit(token(s,r),done([note(r,{id:r.id,mode:'event',value:i===3?'在南门寄存红雨伞':' ordinary '+i})]));
     const snap=s.snapshot(),v=scene(rows,snap.records);const data=project(v);assert.equal(data.recent.length,8);
     assert.ok(data.memory.some(n=>n.statement.includes('寄存红雨伞')));
-    const ctxData=await candidateContext(ctx,snap,false);assert.ok(ctxData.current.some(n=>n.statement.includes('寄存红雨伞') && n.floor===4));
+    const ctxData=await candidateContext(ctx,snap,false);assert.ok(ctxData.current.some(n=>n.statement.includes('寄存红雨伞') && n.floor===3));
     assert.match(storyPrompt(snap,s.current(),ctx.name2),/红雨伞/);
 });
 

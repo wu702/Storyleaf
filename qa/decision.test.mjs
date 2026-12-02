@@ -62,7 +62,7 @@ test('a conditional relationship stays directional across intervening routine tu
     const selected=other=>responseFrame(s,c.name2,'这封信，要当着众人的面拆吗？',refs,{other});
     assert.ok(selected('小禾').some(x=>x.label==='对眼前的人' && x.n.permission.includes('小禾决定')));
     assert.ok(!selected('雁叔').some(x=>x.label==='对眼前的人'));
-    assert.doesNotMatch(storyPrompt(s,store.current(),c.name2),/影响表达的经历 · 第65楼/);
+    assert.doesNotMatch(storyPrompt(s,store.current(),c.name2),/影响表达的经历 · 第64楼/);
 });
 test('author-only blocks stay outside role prose, card facts and the player persona; nested or unfinished fields fail closed',async()=>{
     const {c,store}=history(),secret='雪青十四',opening='[叙笺作者私密]',closing='[/叙笺作者私密]';
@@ -144,7 +144,7 @@ test('account evidence limits affect expression only and unsupported imported se
 test('mobile material preparation bounds host tokenizer calls and still fits its cap',async()=>{
     const {c,store}=history();let calls=0;
     c.maxContext=2100;c.getTokenCountAsync=async text=>{calls++;return Math.ceil(new TextEncoder().encode(text).length/1.6);};
-    c.getCharacterCardFields=()=>({persona:'陆棠在门边。'.repeat(300)});
+    c.getCharacterCardFields=()=>({persona:Array.from({length:160},(_,i)=>'陆棠收过编号'+i+'的印样。').join('')});
     const packet=await candidateContext(c,store.snapshot(),false,'',Array.from({length:9},()=>({text:'落日前街上有邮车。'.repeat(35)})));
     assert.ok(calls>0 && calls<=3);assert.ok(Math.ceil(Buffer.byteLength(JSON.stringify(packet))/1.6)<=700);
 });

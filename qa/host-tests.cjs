@@ -10,6 +10,7 @@ fs.mkdirSync(outputDir,{recursive:true});
 const developmentProbe=process.argv.includes('--development');
 const integrityProbe=process.argv.includes('--unknown-hash');
 const raceProbe=process.argv.includes('--changed-focus');
+const browseProbe=process.argv.includes('--browse-focus');
 const settingsProbe=process.argv.includes('--settings');
 const costProbe=process.argv.includes('--mobile-cost');
 const layoutProbe=process.argv.includes('--layout');
@@ -40,11 +41,30 @@ function replay(payload) {
     const messages=payload.messages;
     const texts=messages.map(m=>typeof m.content==='string'?m.content:JSON.stringify(m.content));
     const text=texts.join('\n');
-    const kind=text.match(/【叙笺·(候选|审卡|记事|核证)】/)?.[1]||'正文';
-    const input=texts.map(t=>{try{return JSON.parse(t)}catch{return null}}).find(x=>x && (x.sources||x.cards||x.player));
+    const kind=text.match(/【叙笺·(候选|审卡|记事|核证|现场)】/)?.[1]||'正文';
+    const parsePacket=t=>{try{return JSON.parse(t)}catch{return null;}};
+    const isPacket=x=>x && (x.sources||x.cards||x.player);
+    const input=texts.map(parsePacket).find(isPacket) ||
+        texts.flatMap(t=>t.split('\n').filter(line=>line.startsWith('{'))).map(parsePacket).find(isPacket);
     const rec={kind,payload,stage:result.stage||'setup',at:Date.now()};
     result.requests.push(rec);
     const output=(()=>{
+    if(rec.stage.startsWith('正式人物/') && result.castFixture){
+        const f=result.castFixture[rec.stage];
+        if(kind==='正文')return f.body;
+        if(kind==='记事'){
+            const entries=(f.notes||[]).flatMap(note=>{
+                const src=input.sources.find(x=>x.text.includes(note.quote));
+                return src?[{...note,source:src.id,dependsOn:[]}]:[];
+            });
+            return JSON.stringify({notes:entries});
+        }
+        if(kind==='核证')return JSON.stringify({keep:input.notes.map(n=>n.checkId)});
+        if(kind==='现场')return '{"spans":[]}';
+        if(kind==='候选')return JSON.stringify({cards:[{title:'问路线',body:'小禾停在桥边，向芦青问道：“阿织现在在哪儿？沿木梯能去竹塔吗？”'}]});
+        if(kind==='审卡')return JSON.stringify({decisions:input.cards.map(c=>({id:c.id,basis:'新选择',verdict:'保留',quote:c.body}))});
+    }
+    if(kind==='现场')return JSON.stringify({spans:[]});
     if(rec.stage.startsWith('前提/')){
         const f=result.premiseFixture;
         if(kind==='记事'){
@@ -119,7 +139,16 @@ function replay(payload) {
     if(kind==='审卡')return JSON.stringify({decisions:input.cards.map(c=>({id:c.id,basis:'新选择',verdict:c.title==='抢写对方'?'越权':'保留',quote:c.body.slice(0,12)}))});
     return '芦青照着登记簿回答，报出钟点。';
     })();
-    const resultText=rec.stage==='导演/等候' && ['候选','审卡'].includes(kind)?output+'\n<status>虚构回放结束</status>':output;
+    let reviewedOutput=output;
+    if (kind==='审卡') {
+        const json=JSON.parse(output);
+        for(const d of json.decisions||[]) {
+            const card=input.cards.find(c=>c.id===d.id);
+            Object.assign(d,{action:card.title,effect:card.body,sameAs:''});
+        }
+        reviewedOutput=JSON.stringify(json);
+    }
+    const resultText=rec.stage==='导演/等候' && ['候选','审卡'].includes(kind)?reviewedOutput+'\n<status>虚构回放结束</status>':reviewedOutput;
     rec.output=resultText;return resultText;
 }
 (async()=>{
@@ -160,6 +189,10 @@ function replay(payload) {
  const browser=await chromium.launch({channel:'msedge',headless:true,args:['--disable-background-networking']});
  try {
     const page=await browser.newPage({hasTouch:mobile,viewport:mobile?{width:390,height:844}:{width:1440,height:1000}});
+    if (mobile && process.argv.includes('--release-ui')) await page.addInitScript(()=>{
+        // Start the official English host UI for its public English example.
+        try {localStorage.setItem('language','en');} catch {}
+    });
     const errors=result.errors;page.on('pageerror',e=>{
         if (result.stage==='1.0/正文失败') (result.expectedFailureErrors??=[]).push(e.message);
         else errors.push(e.message);
@@ -188,17 +221,30 @@ function replay(payload) {
             result.hashProbeServed=true;
             return route.fulfill({contentType:'text/javascript',body:'// unknown host bytes in compatibility probe'});
         }
+        if(process.argv.includes('--release-cast') && p.startsWith('/__storyleaf-legacy/')){
+            const rel=p.slice('/__storyleaf-legacy/'.length),root=process.env.STORYLEAF_QA_LEGACY;
+            if(!root || !/^(?:manifest\.json|src\/[-\w]+\.js)$/.test(rel))return route.fulfill({status:404,body:''});
+            return route.fulfill({contentType:rel.endsWith('.js')?'text/javascript':'application/json',body:fs.readFileSync(path.join(root,rel))});
+        }
         const localFixture=/^\/scripts\/extensions\/third-party\/Storyleaf\/qa\/(fixture|journal-fixture|decision-fixture|mobile-cost)\.mjs$/.exec(p);
         if(localFixture) return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(path.join(lab,'qa',localFixture[1]+'.mjs'))});
         const prefix='/scripts/extensions/third-party/Storyleaf/';
         if(sourceOverlay && p.startsWith(prefix)){
             const rel=p.slice(prefix.length);
-            if(/^(?:src\/[-\w]+\.(?:js|html)|index\.js|manifest\.json|style\.css)$/.test(rel))
-                return route.fulfill({body:fs.readFileSync(path.join(sourceOverlay,rel)),contentType:mime[path.extname(rel)]||'application/octet-stream'});
+            if(/^(?:src\/[-\w]+\.(?:js|html)|index\.js|manifest\.json|style\.css)$/.test(rel)) {
+                const body=fs.readFileSync(path.join(sourceOverlay,rel));
+                (result.servedExtension??={})[rel]=require('node:crypto').createHash('sha256').update(body).digest('hex');
+                return route.fulfill({body,contentType:mime[path.extname(rel)]||'application/octet-stream'});
+            }
         }
         if(mobile){
             if(p==='/css/user.css') return route.fulfill({contentType:'text/css',body:''});
-            if(p==='/thumbnail' || p==='/backgrounds/__transparent.png') return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64')});
+            if(p==='/thumbnail' || p==='/backgrounds/__transparent.png') {
+                const pixel=process.argv.includes('--beta4-paper') || process.argv.includes('--beta7-ui') || process.argv.includes('--release-ui')
+                    ?'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMoa6gEAALfAXC/mHRXAAAAAElFTkSuQmCC'
+                    :'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+                return route.fulfill({contentType:'image/png',body:Buffer.from(pixel,'base64')});
+            }
             if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'});
             if(p==='/__test/frontend-content.json')return route.fulfill({json:{settings:defaultSettings,theme,extensions:ttExtensions}});
             if(p==='/__test/frontend.html'){
@@ -294,27 +340,45 @@ function replay(payload) {
         document.querySelector('#tw-drawer').open=true;
         const f=document.querySelector('#tw-focus');f.value='芦青';f.dispatchEvent(new Event('change'));
     });
-    if(integrityProbe||raceProbe){
-        if(raceProbe) await frame.evaluate(()=>{
+    if (process.argv.includes('--release-ui')) {
+        await require('./release-ui.cjs')({page,frame,result,outputDir});return;
+    }
+    if (process.argv.includes('--beta7-ui')) {
+        await require('./beta7-ui.cjs')({page,frame,result,outputDir});return;
+    }
+    if(integrityProbe||raceProbe||browseProbe){
+        if(raceProbe||browseProbe) await frame.evaluate(async browse=>{
+            const app=await import('/script.js');
             const c=window.fx();
             // Android also preloads lore before the interceptor. Arm only once the
             // extension has actually captured the viewer for this generation.
             const guard=window.storyleafPerspectiveGuard;
             window.storyleafPerspectiveGuard=async(...args)=>{
                 await guard(...args);
-                c.eventSource.once(c.eventTypes.WORLDINFO_ENTRIES_LOADED,()=>{c.chatMetadata.storyleaf.focus='白榆';});
+                c.eventSource.once(c.eventTypes.WORLDINFO_ENTRIES_LOADED,()=>{
+                    if (browse) {
+                        const f=document.querySelector('#tw-focus');f.value='白榆';f.dispatchEvent(new Event('change'));
+                    } else app.setCharacterName('白榆');
+                });
             };
-        });
+        },browseProbe);
         await frame.locator('#send_textarea').fill('虚构雾站，测试普通发送。');
         result.generationOutcome=await frame.evaluate(async()=>{
             try{await (await import('/script.js')).Generate('normal');return 'resolved';}
             catch(e){return String(e?.message||e);}
         });
+        if(browseProbe){
+            if(mobile&&!native)result.requests=await page.evaluate(()=>window.result.requests);
+            const body=result.requests.filter(r=>r.kind==='正文');
+            assert.equal(body.length,1);assert.doesNotMatch(JSON.stringify(body[0].payload.messages),/本轮执笔：白榆/);
+            result.checks.push('browsing a different memory viewpoint during native assembly preserved the original speaker and one outgoing request');
+            return;
+        }
         await frame.locator('#toast-container').getByText(/叙笺已停止本次正文/).waitFor();
         if(integrityProbe)assert.equal(result.hashProbeServed,true);
         if(mobile&&!native)result.requests=await page.evaluate(()=>window.result.requests);
         assert.equal(result.requests.filter(x=>x.kind==='正文').length,0);
-        result.checks.push((raceProbe?'focus changed during assembly':'mismatched static host hash')+': explicit refusal, no body request');
+        result.checks.push((raceProbe?'native character changed during assembly':'mismatched static host hash')+': explicit refusal, no body request');
         return;
     }
     async function append(question,answer,count){
@@ -337,12 +401,23 @@ function replay(payload) {
         return id && ['done','failed'].includes(c.chatMetadata.storyleaf.records[id]?.status);
     },null,{timeout:20000});
     const setStage=async stage=>{result.stage=stage;if(mobile)await page.evaluate(s=>window.result.stage=s,stage);};
+    if(process.argv.includes('--release-cast')){
+        await require('./release-cast-host.cjs')({page,frame,result,pull,setStage,outputDir,mode,mobile});return;
+    }
+    if((process.argv.includes('--beta7-presets') || process.argv.includes('--beta6-presets'))) {
+        await require('./beta6-presets.cjs')({page,frame,pull,waitLedger,setStage,result,outputDir});return;
+    }
     if (innerProbe || releaseProbe) await frame.locator('#tw-category').selectOption('context');
     async function selectView(name) {
         const group=['总览','现场','摘要','地图','日历'].includes(name)?'剧情':['心境','人物档案','人物关系','健康'].includes(name)?'人物':['人物知情','逐楼'].includes(name)?'知情':'工具';
         await frame.locator('#tw-sections').getByRole('button',{name:group,exact:true}).click();
         await frame.locator('#tw-view').selectOption(name);
     }
+    if(process.argv.includes('--beta3-layout') || process.argv.includes('--beta4-paper')) {
+        assert.ok(mobile && !native,'official Android frontend fixture required');
+        await require('./beta3-layout.cjs')({page,frame,setStage,result,outputDir,paper:process.argv.includes('--beta4-paper')});return;
+    }
+    if(process.argv.includes('--scene-live')) {await require('./scene-live.cjs')({page,frame,setStage,result});return;}
     if(premiseProbe){
         const cases=require('./premise-cases.cjs');
         const f=cases[premiseCase];assert.ok(f,'unknown fictional case');
@@ -354,6 +429,8 @@ function replay(payload) {
             const {oai_settings,promptManager}=await import('/scripts/openai.js');oai_settings.openai_max_tokens=2000;
             promptManager.getPromptById('jailbreak').content='石榴馆验收。角色最近可见楼={{lastCharMessage}}';
             promptManager.getPromptOrderForCharacter(promptManager.activeCharacter).find(x=>x.identifier==='jailbreak').enabled=true;
+            oai_settings.preset_settings_openai='石榴馆回放';
+            c.extensionSettings.storyleaf.candidatePresetRows={'preset:石榴馆回放':['jailbreak']};
         });
         result.premiseFixture=f;
         if(mobile)await page.evaluate(f=>window.result.premiseFixture=f,f);
@@ -387,14 +464,14 @@ function replay(payload) {
                 assert.equal(first.previousOptions[0].opening,f.previousDrafts[0]);
                 assert.ok(!JSON.stringify([end,first.current]).includes(f.previousDrafts[0]));
             }
-            if(f.earlier)assert.ok(first.current.some(n=>n.floor===3 && n.utterance==='周五我来送谱。'));
+            if(f.earlier)assert.ok(first.current.some(n=>n.floor===2 && n.utterance==='周五我来送谱。'));
             assert.ok(end.some(n=>n.speaker==='小禾' && n.utterance===f.player.replace(/[“”]/gu,'')));
             if(f.spokenRole)assert.ok(end.some(n=>n.speaker==='芦青' && n.utterance===f.spokenRole));
             for(const call of result.trace){
                 assert.deepEqual(call.packet.latestExchange,end);
                 const macro=call.messages.find(m=>m.content.includes('石榴馆验收。角色最近可见楼='));
-                assert.ok(macro);
-                if(!f.spokenRole)assert.ok(macro.content.includes('没有可用的角色言行摘录'));
+                assert.equal(!!macro,call.stage!=='审卡');
+                if(macro && !f.spokenRole)assert.ok(macro.content.includes('没有可用的角色言行摘录'));
             }
             if(f.retry)assert.ok(result.trace[2].packet.repair.rejected.some(r=>r.body===f.drafts[0]));
         }
@@ -666,6 +743,7 @@ function replay(payload) {
                 preset.temp_openai=id==='甲'?0.67:0.38;
                 preset.openai_max_tokens=1800;
                 preset.preset_settings_openai='白砾灯塔验收-'+id;
+                (c.extensionSettings.storyleaf.candidatePresetRows??={})['preset:'+preset.preset_settings_openai]=['lighthouse-probe','lighthouse-depth'];
                 preset.prompts.push({identifier:'lighthouse-probe',name:id==='甲'?'折纸':'石阶',role:'system',system_prompt:false,injection_position:0,
                     content:'白砾灯塔验收'+id+'。说话人由当轮写作任务决定。玩家={{user}}，搭档={{char}}。公开角色资料={{description}}。最近可见对白={{lastCharMessage}}。'});
                 preset.prompts.push({identifier:'lighthouse-muted',name:'反面标记',role:'system',system_prompt:false,content:'关闭项红墨水'});
@@ -693,10 +771,11 @@ function replay(payload) {
             assert.ok(calls.some(r=>r.kind==='候选') && calls.some(r=>r.kind==='审卡'));
             for(const call of calls){
                 const wire=JSON.stringify(call.payload.messages);
-                assert.ok(wire.includes('白砾灯塔验收'+(idx?'乙':'甲')) && !wire.includes('白砾灯塔验收'+(idx?'甲':'乙')));
+                assert.equal(wire.includes('白砾灯塔验收'+(idx?'乙':'甲')),call.kind==='候选');
+                assert.ok(!wire.includes('白砾灯塔验收'+(idx?'甲':'乙')));
                 assert.doesNotMatch(wire,/雾银九十四|关闭项红墨水|只用于静默生成的文字/);
-                assert.ok(call.payload.messages.some(m=>m.role==='assistant' && m.content.includes('灯塔纸页边栏')));
-                assert.match(wire,/最近可见对白=[^"]*把行囊束好/);
+                assert.equal(call.payload.messages.some(m=>m.role==='assistant' && m.content.includes('灯塔纸页边栏')),call.kind==='候选');
+                if (call.kind==='候选') assert.match(wire,/最近可见对白=[^"]*把行囊束好/);
                 assert.equal(call.payload.temperature,idx?0.38:0.67);
                 const input=call.payload.messages.map(m=>{try{return JSON.parse(m.content)}catch{return null}}).find(x=>x?.player);
                 assert.equal(input.actor,'小禾');assert.ok(input.perspective.includes(expected));
@@ -773,6 +852,8 @@ function replay(payload) {
             const {promptManager}=await import('/scripts/openai.js');
             const slot=promptManager.getPromptById('jailbreak');
             slot.content='渡口试验·{{user}}';
+            promptManager.serviceSettings.preset_settings_openai='渡口导演回放';
+            window.fx().extensionSettings.storyleaf.candidatePresetRows={'preset:渡口导演回放':['jailbreak','fixture-writing-enabled']};
             const order=promptManager.getPromptOrderForCharacter(promptManager.activeCharacter);
             order.find(x=>x.identifier==='jailbreak').enabled=true;
             for (const [id,enabled] of [['enabled',true],['disabled',false]]) {
@@ -790,8 +871,8 @@ function replay(payload) {
         assert.deepEqual(calls.map(r=>r.kind),['候选','审卡','候选','审卡']);
         for (const r of calls) {
             assert.ok(r.payload.messages.some(m=>m.content.includes('旁白和候选标题沿用当前对话') && m.content.includes('每句台词默认跟随当前对话')));
-            assert.equal(r.payload.messages.filter(m=>m.content==='渡口试验·小禾').length,1);
-            assert.equal(r.payload.messages.filter(m=>m.role==='user' && m.content==='预设回放 enabled').length,1);
+            assert.equal(r.payload.messages.filter(m=>m.content==='渡口试验·小禾').length,Number(r.kind==='候选'));
+            assert.equal(r.payload.messages.filter(m=>m.role==='user' && m.content==='预设回放 enabled').length,Number(r.kind==='候选'));
             assert.ok(!r.payload.messages.some(m=>m.content==='预设回放 disabled'));
             const input=r.payload.messages.map(m=>{try{return JSON.parse(m.content);}catch{return null;}}).find(d=>d?.player);
             assert.equal(input.actor,'小禾');assert.equal(input.category,'导演');assert.equal(input.request,direction);
@@ -1138,17 +1219,24 @@ function replay(payload) {
         await append('登记簿谁看？','值班室里，小禾、芦青和阿苇都听见芦青说：“登记簿暂时只由我保管。”',1);
         await append('两次夜班我都守完了。','阿苇离开后，芦青对小禾说：“你连守了两次夜班。以后我值晚班，登记簿就托给你。”',2);
         const all=async()=>mobile&&!native?await page.evaluate(()=>window.result.requests):result.requests;
-        for(const viewer of ['小禾','阿苇']){
+        for(const viewer of ['芦青','阿苇']){
             const stage='托付/'+viewer;result.stage=stage;
             if(mobile)await page.evaluate(v=>window.result.stage=v,stage);
-            await frame.evaluate(name=>{const f=document.querySelector('#tw-focus');f.value=name;f.dispatchEvent(new Event('change'));},viewer);
+            await frame.evaluate(async name=>{
+                const app=await import('/script.js'), c=window.fx(), card=c.characters[c.characterId];
+                app.setCharacterName(name);card.name=card.data.name=name;
+                // Deliberately select a different journal perspective. The
+                // native single-chat speaker still owns this normal reply.
+                const focus=document.querySelector('#tw-focus');focus.value='小禾';focus.dispatchEvent(new Event('change'));
+            },viewer);
             await frame.locator('#send_textarea').fill('下次值夜，登记簿谁看？');
             await frame.evaluate(async()=>{await (await import('/script.js')).Generate('normal');});
             const item=(await all()).find(r=>r.kind==='正文' && r.stage===stage);
             assert.ok(item,'body missing');
             await waitLedger();
             const text=JSON.stringify(item.payload.messages);
-            if(viewer==='小禾')assert.match(text,/目前的关系：芦青 · → 小禾 · 芦青愿意托小禾看登记簿 · 条件 芦青值晚班/);
+            assert.match(text,new RegExp('本轮执笔：'+viewer));
+            if(viewer==='芦青')assert.match(text,/目前的关系：芦青 · → 小禾 · 芦青愿意托小禾看登记簿 · 条件 芦青值晚班/);
             else {assert.match(text,/目前的关系：芦青 · → 小禾 · 芦青自己保管登记簿/);assert.doesNotMatch(text,/登记簿就托给你|愿意托小禾/);}
         }
         result.checks.push('real host body kept conditional updated relationship for witness and only earlier state for absent party');
@@ -1317,7 +1405,11 @@ function replay(payload) {
 
  } finally {if(mobile&&!native){const p=browser.contexts()[0]?.pages()[0];if(p)result.requests=await p.evaluate(()=>window.result?.requests||[]).catch(()=>[]);}await browser.close();if(nativeBrowser) await nativeBrowser.close();if(sink)await new Promise(r=>sink.close(r));}
 })().catch(e=>{result.failure=String(e.stack);process.exitCode=1;}).finally(()=>{
- fs.writeFileSync(path.join(outputDir,mode+(premiseProbe?'-premise-'+premiseCase:settingsProbe?'-settings':costProbe?'-cost':inquiryProbe?'-inquiry':circleProbe?'-circle':lifeProbe?'-life':moodProbe?'-mood':bodyStyleProbe?'-body-style':privateProbe?'-author-private':decisionProbe?'-decision':povProbe?(real?'-pov-live':'-pov'):innerProbe?'-interior':directorProbe?'-director':journalProbe?'-journal':releaseProbe?'-release':layoutProbe?'-layout':developmentProbe?'-development':integrityProbe?'-unknown-hash':raceProbe?'-changed-focus':'-result')+'.json'),JSON.stringify(result,null,2));
+ if((process.argv.includes('--beta7-presets') || process.argv.includes('--beta6-presets'))) result.requests=result.requests.map(r=>({
+    stage:r.stage,kind:r.kind,messages:r.payload?.messages||r.messages,model:r.payload?.model,
+    max_tokens:r.payload?.max_tokens??r.payload?.max_completion_tokens
+ }));
+ fs.writeFileSync(path.join(outputDir,mode+(process.argv.includes('--release-cast')?'-release-cast':process.argv.includes('--beta7-presets')?'-beta7-presets':premiseProbe?'-premise-'+premiseCase:settingsProbe?'-settings':costProbe?'-cost':inquiryProbe?'-inquiry':circleProbe?'-circle':lifeProbe?'-life':moodProbe?'-mood':bodyStyleProbe?'-body-style':privateProbe?'-author-private':decisionProbe?'-decision':povProbe?(real?'-pov-live':'-pov'):innerProbe?'-interior':directorProbe?'-director':journalProbe?'-journal':releaseProbe?'-release':layoutProbe?'-layout':developmentProbe?'-development':integrityProbe?'-unknown-hash':raceProbe?'-changed-focus':browseProbe?'-browse-focus':'-result')+'.json'),JSON.stringify(result,null,2));
  console.log(JSON.stringify({mode,checks:result.checks,counts:result.requests.map(x=>x.kind),failure:result.failure}));
 });
 

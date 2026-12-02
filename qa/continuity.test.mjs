@@ -113,7 +113,8 @@ test('literal private speech and a direct vocative disclosure survive extractor 
     assert.equal(disclosure.target,'小禾');
     assert.deepEqual(disclosure.dependsOn,[]);
     const imagined=await reviewed([sources[0],row('r3','芦青','若阿苇贴在芦青耳边说：“暗格口令是蓝蜡。”')],[]);
-    assert.equal(imagined.notes.length,0);
+    assert.ok(!imagined.notes.some(n=>n.kind==='发言' || n.quote.includes('暗格口令')));
+    assert.ok(imagined.notes.some(n=>n.quote==='我离开候车室。' && n.spatial?.movement==='depart'));
 });
 
 test('reverse inference and guesses cannot replace a specific supported relationship',async()=>{

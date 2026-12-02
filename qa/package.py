@@ -40,9 +40,10 @@ def write_zip(destination, members):
 write_zip(archive, files)
 if args.deliver:
     copyfile(archive, root/(stem+'-android.zip'))
-    docs = ('README.md','INSTALL.md','QA.md','CHANGELOG.md','RELEASES.md','RESEARCH.md','package.json','.gitignore')
+    docs = ('README.md','README.en.md','INSTALL.md','INSTALL.en.md','QA.md','CHANGELOG.md','RELEASES.md','RESEARCH.md','package.json','.gitignore','.gitattributes')
+    media = [file for file in sorted((lab/'docs').rglob('*')) if file.is_file()]
     qa = [file for file in sorted((lab/'qa').iterdir()) if file.suffix in ('.js','.mjs','.cjs','.py','.ps1')]
-    write_zip(root/(stem+'-source.zip'), [*files, *(lab/name for name in docs), *qa])
+    write_zip(root/(stem+'-source.zip'), [*files, *(lab/name for name in docs), *media, *qa])
 with ZipFile(archive) as package:
     assert package.testzip() is None
     for dest in destinations if args.install else ():

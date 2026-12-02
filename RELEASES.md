@@ -1,5 +1,23 @@
-# 版本与下载
+# 叙笺 · Storyleaf v1.1.0
 
-当前正式版为 **1.0**（清单版本 `1.0.0`）。Android 与桌面 ZIP 包含相同的叙笺扩展，解压后得到 Storyleaf 目录。下载页附有 SHA256.txt 和对应的源码包。
+[Download / 下载](https://github.com/wu702/Storyleaf/releases/tag/v1.1.0) · [中文上手](INSTALL.md) · [English setup](INSTALL.en.md)
 
-[1.0 下载与发行说明](https://github.com/wu702/Storyleaf/releases/tag/1.0)
+## 简体中文
+
+- 新增英文界面。跟随酒馆语言或在设置里手选中文、English。桌面和 Android 都使用一份双语扩展。
+- 记忆按现场、人物、地点与路线、约定与日程组织。新人物的简档保留遇见或听说的依据，可回到相应楼层。人物所在随剧情更新，上次见面仍可追溯。
+- 地点区分当前位置、曾到过的地方、听说的地点及通行变化。同一轮先后移动会留下行迹。重访时，起草与角色正文优先参考执笔人能知道的路况。
+- 开场即可拟回复。候选经审查后可插到原光标处继续手改。已通过的卡在补写、失败或停止时保留。实际发出的版本成为玩家楼，编辑与重生成会撤回失效的记事。
+- 单聊里支持多人同场。候选、角色正文、审卡、记事分别取材；人物可以改变原本的习惯。地点、人物与推测仍可能记错，可从记录查看引文。
+
+## English
+
+- Storyleaf now has a full English interface alongside Simplified Chinese. Follow the host language or choose one in Settings. A single extension serves both languages.
+- Memory groups the scene, people, places and routes, and plans and schedules. A supporting character can gain a short profile with the source of an encounter or report. Last sightings remain traceable as the story moves on.
+- Current locations, previous visits, reported places and passage conditions have different implications. Two movements in one exchange can both be retained. Returning characters draw on the routes they actually know.
+- Draft from the opening message. Insert a reviewed card at the cursor and edit it before sending. Completed cards remain usable during a refill or after a failure. Edits and regeneration invalidate dependent evidence.
+- Solo stories can include a supporting cast. Player drafts and ordinary character replies keep their respective voices. Use the source message to check a disputed observation or model interpretation.
+
+## Previous release / 上一版
+
+[Storyleaf 1.0](https://github.com/wu702/Storyleaf/releases/tag/1.0)

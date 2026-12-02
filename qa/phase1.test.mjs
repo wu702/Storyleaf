@@ -33,7 +33,7 @@ test('501 floors: re-extract only the changed exchange; unrelated and independen
     const reloaded=storyStore(()=>ctx);reloaded.reset();
     assert.ok(!reloaded.snapshot().supported(ids[4].id));assert.equal(reloaded.next(),undefined);
     const p=storyPrompt(reloaded.snapshot(),{focus:cast.player},cast.lead);
-    assert.match(p,/第3楼.*原文「小禾看见阿苇接过铜钥匙。/);
+    assert.match(p,/第2楼.*原文「小禾看见阿苇接过铜钥匙。/);
     assert.doesNotMatch(p,/左袋|蓝蜡/);
 });
 

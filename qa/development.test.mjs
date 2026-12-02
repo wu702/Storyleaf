@@ -42,7 +42,7 @@ test('trust changes in one direction, under a condition, and only for witnesses;
     turn.project(c.chat,null);
     assert.match(viewHost.prompt,/目前的关系：芦青 · → 小禾 · 芦青愿意把登记簿托给小禾 · 条件 芦青上晚班/);
     const cards=await candidateContext(c,snap,false,'登记簿');
-    assert.deepEqual(cards.current.map(n=>n.quote),[later.text]);assert.equal(cards.authorReference.voice,voice);
+    assert.deepEqual(cards.current.map(n=>n.quote),[later.text]);assert.doesNotMatch(JSON.stringify(cards),new RegExp(voice));
     assert.ok(store.toggleNote(later,newTrust.id));
     assert.deepEqual(visible(player),[old.id]);
 });

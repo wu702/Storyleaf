@@ -1,8 +1,23 @@
+import {readerText} from './author.js';
 import {requestsPlayerReply} from './voice.js';
 
 const escaped=name=>name.replace(/[.*+?^${}()|[\]\\]/gu,'\\$&');
 const quoted=/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu;
 const clause=/[。！？；.!?\n]/u;
+// Handle a directly addressed line without inferring its audience from the
+// two host roles. Reported, conditional and nested speech stays with the reader.
+function englishSpeech(row) {
+    const result=[];
+    const spoken=/(?:^|(?<=[.!?。！？\n])|(?<=[.!?]["”]))\s*([\p{Lu}][\p{L}’'-]*)\s+(?:(?:said|says|whispered|whispers)\s+(?:only\s+)?to|told|tells)\s+([\p{Lu}][\p{L}’'-]*)\s*[,:]\s*(?:"([^"\n]+)"|“([^”\n]+)”)/gu;
+    for (const m of row.text.matchAll(spoken)) {
+        const before=row.text.slice(0,m.index);
+        if ((before.match(/"/gu)?.length||0)%2 || (before.match(/“/gu)?.length||0)>(before.match(/”/gu)?.length||0)) continue;
+        if (['He','She','They','You','We','Someone'].includes(m[1]) || ['I','You','Someone','Him','Her','Them'].includes(m[2])) continue;
+        const quote=m[3]||m[4];
+        result.push({speaker:m[1]==='I'?row.name:m[1],target:m[2],quote,start:m.index+m[0].lastIndexOf(quote)});
+    }
+    return result;
+}
 const namedConversation=/(?:^|(?<=[。！？；\n])|(?<=[。！？；][”」』]))\s*([\p{Script=Han}〔〕]{2,10}?)(?:又|接着|随后|只|单独)?(?:贴(?:在|着)([\p{Script=Han}〔〕]{2,10}?)耳(?:边|畔)|对([\p{Script=Han}〔〕、]{2,24}?))(?:低声|轻声|小声)?(?:说(?:道)?|耳语|道|答道)[:：，,]?\s*“([^”]+)”/gu;
 
 // An unindexed player turn can still supply the player's own words. Keep
@@ -20,8 +35,110 @@ export function ownTurnUtterance(row) {
     return bare && !/心想|暗想|心里|心底|默念|听说|据说|[说问答]道|写道|[他她](?:说|问|想)/u.test(text)?text:'';
 }
 
+// A player can put their own short action before a quoted commitment. Keep
+// the exact declaration, independently of whether the ledger model calls it
+// an intention, a choice, or a speech. Third-party voices remain unassigned.
+export function playerDeclaration(row,submittedTo) {
+    if (!row.user || !row.name || row.text.length>1200 || readerText(row.text)!==row.text) return;
+    const match=/^([^“”「」『』"\n]{0,160}?)\s*(?:“([^“”]+)”|「([^「」]+)」|『([^『』]+)』|"([^"]+)")\s*$/u.exec(row.text.trim());
+    if (!match) return;
+    const lead=match[1].trim(),quote=match.slice(2).find(Boolean);
+    if (!quote || quote.length>280 || !/(?:我(?:已(?:经)?)?(?:决定|决心)|今后我|以后我|从(?:今天|今|此).{0,8}我|\bI(?:'ve| have)? (?:decided|resolve|commit)|\bfrom now on[, ]+I\b|\bI (?:will no longer|won't .{1,32} again)\b)/iu.test(quote)) return;
+    if (/[?？]|假如|假设|如果|我没(?:有)?决定|我还没决定|if I|haven't decided/iu.test(quote)) return;
+    if (lead && (!new RegExp('^(?:我|I\\b|'+escaped(row.name)+')','u').test(lead) ||
+        /[他她你]|说过|听|转述|复述|写|读|念|想|回忆|记得|模仿|对.{1,20}(?:说|问)|\b(?:he|she|they|you|heard|read|wrote|thought|remember|recalled|quoted|whispered|told)\b/iu.test(lead))) return;
+    // Require a single physical action of the writer or an explicit speech
+    // lead. An arbitrary line beginning with "I" can introduce another voice.
+    const action=lead.replace(new RegExp('^(?:我|I\\b|'+escaped(row.name)+')\\s*','u'),'');
+    if (lead && !/^(?:把|将|放下|拿起|收起|抬起|点头|摇头|低声说|说|答|问|set |put |lower(?:ed)? |lift(?:ed)? |turn(?:ed)? |nod(?:ded)?|said|say\b|answer(?:ed)?\b)[^。.!?！？;；]*[。.!！：:,，]?$/iu.test(action)) return;
+    const start=row.text.indexOf(quote);
+    if (!sourceAllows(row,row.name,start,quote.length)) return;
+    const heard=submittedTo && submittedTo!==row.name && sourceAllows(row,submittedTo,start,quote.length)?submittedTo:'';
+    return {source:row.id,quote,quoteStart:start,kind:'发言',mode:'event',subject:row.name,speaker:row.name,
+        target:heard,known:heard?[row.name,heard]:[row.name],knowledge:heard?'当面转告':'说者声称',
+        value:row.name+'表明自己的决定：'+quote,impact:'后续选择',retention:'持续',dependsOn:[]};
+}
+
+// Keep the complete privately addressed utterance separate from any later,
+// explicitly overheard fragment, even when their words overlap.
+const selfThoughts=new WeakMap();
+export function thoughtSpans(row) {
+    if (selfThoughts.has(row)) return selfThoughts.get(row);
+    const found=[];
+    // A labelled parenthesis belongs to the current writer unless it explicitly
+    // names a thinker. Named inner speech can also appear outside parentheses.
+    for (const m of row.text.matchAll(/[（(]\s*(?:([^，,。！？：:（）()\s]{1,12})的)?(?:心声|内心|心理活动|心想|暗想)[：:]\s*([^）)]+)[）)]/gu)) {
+        found.push({quote:m[2],start:m.index+m[0].indexOf(m[2]),known:[m[1]||row.name],inner:true});
+    }
+    for (const m of row.text.matchAll(/(?:^|(?<=[。！？，,；;”」』\n]))\s*([\p{L}〔〕]{1,12}?)(?:在(?:心里|心中|心底)(?:想|默念)|心想|暗想|心里知道|暗自想着)[：:，,]?\s*(?:“([^”]+)”|「([^」]+)」|([^。！？；;（）()\n]+))/gu)) {
+        const quote=m[2]||m[3]||m[4],person=m[1]==='我'?row.name:m[1];
+        found.push({quote,start:m.index+m[0].lastIndexOf(quote),known:[person],inner:true});
+    }
+    for (const m of row.text.matchAll(/(?:^|(?<=[.!?\n])|(?<=[.!?]["”]))\s*([\p{Lu}][\p{L}’'-]*)\s+(?:thought|thought to (?:herself|himself|themselves)|silently wondered)[,:]\s*(?:"([^"\n]+)"|“([^”\n]+)”)/gu)) {
+        const quote=m[2]||m[3];
+        found.push({quote,start:m.index+m[0].lastIndexOf(quote),known:[m[1]==='I'?row.name:m[1]],inner:true});
+    }
+    selfThoughts.set(row,found);return found;
+}
+const accessCache=new WeakMap();
+export function accessSpans(row) {
+    if (accessCache.has(row)) return accessCache.get(row);
+    const spans=[...thoughtSpans(row),...englishSpeech(row).map(s=>({start:s.start,quote:s.quote,known:[s.speaker,s.target]}))];
+    // Without closing quotation marks a private audience can confidently be
+    // identified, but the exact end of the speech cannot. Withhold this
+    // paragraph from outsiders; another explicit paragraph is independent.
+    const privateLine=/(?:^|(?<=[。！？；，,\n”」』]))\s*([\p{L}〔〕]{1,12}?)(?:只(?:对|向)|(?:悄悄|私下|单独)(?:对|向|告诉)|贴着)([\p{L}〔〕、]{1,16}?)(?:(?:耳边|耳畔)?(?:低声|轻声|小声)?(?:说(?:道)?|耳语|道|问(?:道)?))?[：:]\s*([^\s“「『"'，,。！？；\n][^\n]*)/gu;
+    for (const m of row.text.matchAll(privateLine)) {
+        const known=[m[1]==='我'?row.name:m[1],...m[2].split('、')];
+        spans.push({start:m.index+m[0].lastIndexOf(m[3]),quote:m[3],known});
+    }
+    for (const match of row.text.matchAll(quoted)) {
+        const quote=match[0].slice(1,-1),start=match.index+1;
+        const prefix=row.text.slice(0,match.index).split(/[。！？；\n”」』]/u).at(-1).trim();
+        const listener=/(?:^|[，,])([\p{L}〔〕]{1,16}?)只(?:听见|听清|听到)(?:了)?(?:前半句|后半句|半句|几个字)?[：:，,\s]*$/u.exec(prefix);
+        if (listener) {spans.push({start,quote,known:[listener[1]==='我'?row.name:listener[1]],fragment:true});continue;}
+        const direct=/(?:^|[，,])([\p{L}〔〕]{1,16}?)(?:又|接着|随后|只|单独|私下|悄悄)?(?:对|向|贴着|贴在)([\p{L}〔〕、]{1,24}?)(?:耳边|耳畔)?(?:低声|轻声|小声|悄声)?(?:说(?:道)?|耳语|道|答道|问(?:道)?)[：:，,\s]*$/u.exec(prefix);
+        if (direct) {
+            const target=direct[2],counted=/(两|三|四)人$/u.exec(target);
+            const listeners=counted?target.slice(0,-2).split(/、|和|与/u):target.split('、');
+            const members=!counted || listeners.length===({两:2,三:3,四:4})[counted[1]]?listeners:[];
+            spans.push({start,quote,known:[direct[1]==='我'?row.name:direct[1],...members]});
+        }
+        else if (/耳语|私语|私下|只对|贴耳|低声对|凑到.{0,12}耳边|\bwhisper(?:s|ed)?\b/iu.test(prefix.split(/[.!?"]/u).at(-1)) && !spans.some(n=>n.start===start)) spans.push({start,quote,known:[]});
+    }
+    accessCache.set(row,spans);return spans;
+}
+
+export function sourceAllows(row,viewer,start,length) {
+    if (!row || start<0) return false;
+    const end=start+length;
+    if (row.text.includes('[叙笺作者私密]')) {
+        const before=row.text.slice(0,start);
+        const opened=before.split('[叙笺作者私密]').length-before.split('[/叙笺作者私密]').length;
+        if (opened>0 || row.text.slice(start,end).includes('[叙笺作者私密]')) return false;
+    }
+    if (viewer!==row.name) for (const m of row.text.matchAll(/[（(](?:心声|内心|心理活动|心想|暗想)[：:][^）)]*[）)]/gu)) {
+        if (start<m.index+m[0].length && m.index<end) return false;
+    }
+    return !accessSpans(row).some(n=>start<n.start+n.quote.length && n.start<end && !n.known.includes(viewer));
+}
+export function needsSceneRead(text) {
+    return /只对|只向|贴.{0,16}耳|耳语|私语|私下|只听|没听|听不清|压低声音|低声对|悄声|心想|暗想|独白|心声|内心|心底|心中|默念|作者私密|(?:对|向)[^。！？\n]{1,20}(?:说|说道|道|问)[：:]|\b(?:whisper(?:s|ed)?|told|tells|said to|says to|thought|silently wondered)\b/iu.test(text);
+}
+
 // Private asides explicitly marked by the writer are not spoken dialogue.
 export function spokenInput(text,writer,viewer) {
+    text=readerText(text);
+    const row={id:'input',name:writer,text,user:true};
+    const hidden=accessSpans(row).filter(n=>!n.known.includes(viewer)).sort((a,b)=>a.start-b.start);
+    if (hidden.length) {
+        let cursor=0,visible='';
+        for (const n of hidden) {
+            if (n.start>cursor) visible+=text.slice(cursor,n.start);
+            cursor=Math.max(cursor,n.start+n.quote.length);
+        }
+        text=visible+text.slice(cursor);
+    }
     if (writer===viewer) return text;
     return text.replace(/（(?:内心|心声|心理活动|心想|暗想)[：:][^）]*）|\((?:内心|心声|心理活动|心想|暗想)[：:][^)]*\)/gu,'')
         .replace(/(?:^|(?<=[。！？\n]))\s*我(?:在心里(?:想|默念)|心想|暗想)[：:，,]?\s*(?:“[^”]*”|「[^」]*」|[^。！？\n]*[。！？]?)/gu,'').trim();
@@ -29,7 +146,7 @@ export function spokenInput(text,writer,viewer) {
 
 export function delegatedSpeaker(sources,source) {
     const instruction=sources[sources.indexOf(source)-1];
-    return !source.user && instruction?.user && requestsPlayerReply(instruction.text,instruction.name)
+    return !source.user && instruction?.user && requestsPlayerReply(instruction.text,instruction.name,source.name)
         ? instruction.name : '';
 }
 
@@ -85,7 +202,7 @@ export function witnessDisclosure(note,source,sources) {
 }
 
 export function literalSpeech(sources) {
-    return sources.filter(s=>!s.user && !delegatedSpeaker(sources,s)).flatMap(source=>{
+    return sources.filter(s=>!delegatedSpeaker(sources,s)).flatMap(source=>{
         const notes=[];
         function add(speaker,target,quote,quoteStart,condition) {
             if (!speaker || !target || target===speaker || !quote || quote.length>280) return;
@@ -101,6 +218,7 @@ export function literalSpeech(sources) {
                 quote,quoteStart,value:speaker+'对'+target+'说：'+quote,condition,source:source.id,
                 knowledge:'当面转告',dependsOn:[]});
         }
+        for (const s of englishSpeech(source)) add(s.speaker,s.target,s.quote,s.start,'当面');
         for (const match of source.text.matchAll(namedConversation)) {
             const [,speaker,whisperTo,toldTo,quote]=match;
             const unproven=/^(?:有人|一人|某人|众人|其他人|那个|一个|[他她]|曾|若|假|如|倘|想|打算|据说|听说|未|没|不|只要|记得|应该|仿佛)/u;
@@ -112,7 +230,7 @@ export function literalSpeech(sources) {
             add(speaker,whisperTo||toldTo,quote,match.index+match[0].lastIndexOf(quote),whisperTo?'贴耳':'当面');
         }
         const asker=sources[sources.indexOf(source)-1];
-        if (asker?.user && asker.name && source.name && asker.name!==source.name &&
+        if (!source.user && asker?.user && asker.name && source.name && asker.name!==source.name &&
             new RegExp('(?:^|[。！？；：:\\n])\\s*我(?:当面|低声)?问'+escaped(source.name)+'(?:[：:，,]|$)','u').test(asker.text)) {
             const greeting=new RegExp('^\\s*[“「]?'+escaped(asker.name)+'[，,：:]\\s*(.+)','u').exec(source.text);
             if (greeting && /告诉我|跟我说|和我说|对我说|给我讲/u.test(greeting[1])) {
@@ -120,5 +238,5 @@ export function literalSpeech(sources) {
             }
         }
         return notes;
-    }).slice(0,3);
+    });
 }

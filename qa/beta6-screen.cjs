@@ -1,0 +1,61 @@
+const assert=require('node:assert/strict');
+const path=require('node:path');
+module.exports=async function({page,frame,result,outputDir,gate,respond,cards}) {
+    const root=frame.locator('#tw-drawer'),memory=frame.locator('#tw-memory');
+    const id='screen-entry',name='验收使用的一条很长的叙事风格提示，用于核对窄屏换行';
+    const platform=await frame.evaluate(()=>window.__TAURITAVERN_HOST__.platform);
+    const mobile=platform==='android';
+    result.screen={platform,model:'local scripted responses'};
+    const shot=name=>page.screenshot({path:path.join(outputDir,name+'.png')});
+    await frame.evaluate(async ({id,name})=>{
+        const {promptManager:p,oai_settings:s}=await import('/scripts/openai.js');
+        s.preset_settings_openai='试验预设';
+        if(!s.prompts.some(x=>x.identifier===id)) s.prompts.push({identifier:id,name,content:'短句书写。仅本地核对。',role:'system',system_prompt:false});
+        const rows=p.getPromptOrderForCharacter(p.activeCharacter);
+        if(!rows.some(x=>x.identifier===id)) rows.push({identifier:id,enabled:true});
+    },{id,name});
+    if(mobile) await page.setViewportSize({width:320,height:844});
+    await frame.locator('#tw-settings-entry').click();await frame.locator('#tw-preset-scope > summary').click();
+    await frame.locator('#tw-preset-rows [data-prompt="'+id+'"]').check();
+    result.screen.settings=await frame.locator('#tw-settings').evaluate(n=>({viewport:innerWidth,width:n.clientWidth,content:n.scrollWidth}));
+    assert.ok(result.screen.settings.content<=result.screen.settings.width+1);
+    await shot('预设适用范围');await frame.locator('#tw-settings-back').click();
+    if(mobile) await page.setViewportSize({width:390,height:844});
+    await frame.locator('#tw-generate').click();await gate();await respond({cards:[]});await gate();await respond({cards:[]});
+    await frame.locator('#tw-refill').waitFor();
+    assert.equal(await root.locator('.tw-card').count(),0);
+    result.screen.empty=await frame.locator('#tw-card-status').textContent();
+    await frame.locator('#tw-refill').click();await gate();await respond({cards:cards.slice(0,2)});await gate();
+    assert.equal(await root.locator('.tw-card').count(),2);
+    assert.match(await frame.locator('#tw-card-status').textContent(),/2\/3 张/);await shot('两张补一张');
+    await respond({cards:cards.slice(2)});
+    await frame.waitForFunction(()=>document.querySelectorAll('.tw-card').length===3 && document.querySelector('#tw-cancel').hidden);
+    await frame.locator('#tw-timing summary').click();
+    const batch=await frame.locator('#tw-batch-receipt').innerText();
+    assert.match(batch,/首卡可用/);assert.match(batch,/齐卡/);
+    result.screen.timing=batch;
+    await frame.locator('#tw-batch-receipt').evaluate(n=>n.scrollIntoView({block:'center'}));
+    await shot('运行详情');
+    await frame.locator('#tw-memory-entry').click();
+    await frame.locator('#tw-sections').getByRole('button',{name:'工具',exact:true}).click();
+    await frame.locator('#tw-view').selectOption('候选取材');await frame.locator('#tw-viewer').selectOption('小禾');
+    result.screen.sources={};
+    for(const phase of ['补写','审卡']){
+        const fold=frame.locator('#tw-records details').filter({has:frame.getByText(new RegExp('最近一次'+phase+'实发文本'))});
+        await fold.locator('summary').click();
+        const labels=await fold.locator('ol[aria-label="实发消息来源"] li').allTextContents();
+        const messages=await frame.evaluate(phase=>window.layoutMessages[phase],phase);
+        assert.equal(labels.length,messages.length);
+        if (phase==='补写') assert.ok(labels.some(s=>s.includes(name)) && messages.some(m=>m.content?.includes('短句书写。仅本地核对。')));
+        else assert.ok(labels.every(s=>!s.includes(name)) && messages.every(m=>!m.content?.includes('短句书写。仅本地核对。')));
+        result.screen.sources[phase]=labels;
+        if(phase==='补写') {await fold.locator('summary').evaluate(n=>n.scrollIntoView({block:'start'}));await shot('实发来源');}
+        await fold.locator('summary').click();
+    }
+    await frame.locator('#tw-viewer').selectOption('芦青');
+    assert.equal(await memory.locator('ol[aria-label="实发消息来源"]').count(),0);
+    await frame.locator('#tw-back').click();
+    const first=root.locator('.tw-card').first();await first.locator('[data-action=insert]').click();
+    assert.equal(await frame.locator('#send_textarea').inputValue(),cards[0].body);
+    result.checks.push('零卡后手动补三、两张仍可操作、只补缺一张，首张/齐卡可查；预设来源匹配最终消息并按查看者隔离，审卡未继承叙事行。');
+};

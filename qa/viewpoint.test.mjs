@@ -64,10 +64,9 @@ test('scene conflicts and actor errors get one repair and full second review',as
 });
 test('camera, direct address, quotations and explicitly private input are independent',()=>{
     const actor=(text)=>({name:'芦',index:2,text,user:false});
-    assert.equal(writingFrame([actor('我低头看着你。')],'禾','芦').pov,'first');
-    assert.equal(writingFrame([actor('她望向你。')],'禾','芦').pov,'second');
-    assert.equal(writingFrame([actor('他抬眼看向她。')],'禾','芦').pov,'third');
-    assert.equal(writingFrame([actor('“我还在等你。”')],'禾','芦').pov,'first');
+    for (const text of ['我低头看着你。','她望向你。','他抬眼看向她。','“我还在等你。”']) {
+        assert.equal(writingFrame([actor(text)],'禾','芦').pov,'unknown');
+    }
     assert.equal(spokenInput('我点头。（心声：密信藏在床下）“好。”','禾','芦'),'我点头。“好。”');
     assert.equal(spokenInput('我心想：“其实不想去。”我摇头。','禾','禾'),'我心想：“其实不想去。”我摇头。');
     assert.equal(sharedCardFields({description:'年龄：19岁\n她喜欢香草。'},'芦'),'年龄：19岁');

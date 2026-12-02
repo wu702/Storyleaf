@@ -1,9 +1,10 @@
 import {readerText} from './author.js';
 import {outsideSpeech} from './context.js';
-export function languageGuide(rows=[]) {
+import {spokenInput} from './attribution.js';
+export function languageGuide(rows=[],task='candidate',viewer='') {
     // Even a first greeting without a verified memory can supply writing-system
     // hints. Keep the contents of a private opening out of the player's prompt.
-    const recent=rows.slice(-6);
+    const recent=rows.slice(-6).filter(r=>!r.user||!r.generated).map(r=>({...r,text:spokenInput(r.text||'',r.name||'原作者',viewer)}));
     const instruction=/^(?:[（(]\s*)?(?:请(?:你)?(?:写|用|以|继续|接着|接写|续写|描写|让|代写)|(?:继续|接着|往下)(?:写|续写)|(?:续写|接写)(?:这|下一|人物|角色)|(?:please\s+)?(?:continue (?:the|this) scene|write (?:the|her|his|their) (?:next|reply)))/iu;
     const narrative=recent.map(r=>outsideSpeech(r.text||'').split(/(?<=[。！？.!?])|\n/u)
         .map(s=>s.trim()).filter(s=>s && !(r.user && instruction.test(s))).join(' '));
@@ -22,6 +23,10 @@ export function languageGuide(rows=[]) {
         ['荷兰语',['een','het','van']],['葡萄牙语',['uma','com','não']]];
     const languages=cues.filter(([,words])=>words.filter(w=>examples.includes(w)).length>=2);
     const language=hints.length===1 && hints[0]==='拉丁字母' && languages.length===1?languages[0][0]:'';
+    if (task==='body') {
+        return (language?'旁白沿用'+language+'。':'旁白沿用原文。')+
+            '对白随说者的语言设定和本轮要求。';
+    }
     return '旁白和候选标题沿用当前对话的叙述语言，开场沿用开场白。每句台词默认跟随当前对话；'
         +'角色卡、世界书、已说过的话或本轮要求若明确指定说话语言，按该说话人的设定写。'
         +'只有国籍或出身线索时，人物可随对象和情境使用当地语言或沿用当前对话语言。'
@@ -33,16 +38,26 @@ export function languageGuide(rows=[]) {
 
 // Only an explicit writing instruction changes the speaking part. The player
 // can address a character, quote a command, or narrate in first person normally.
-export function requestsPlayerReply(text,player) {
+export function requestsPlayerReply(text,player,character='') {
     if (!text || !player) return false;
-    const name=player.replace(/[.*+?^${}()|[\]\\]/gu,'\\$&');
-    const command=outsideSpeech(text);
-    const clause='(?:^|[。！？；，：、,.!?;:\\n（(]\\s*)';
-    const cn='(?:请(?:你)?|麻烦(?:你)?)?(?:(?:代写|写(?:出)?|让|替)\\s*'+name+
-        '[^。！？；，,\\n]{0,30}(?:回答|答话|作答|回应|应答|回话|发言|台词|开口|说话|独白|行动|动作|怎么做|怎样做)|(?:以|用)\\s*'+name+
-        '(?:自己)?的(?:口吻|身份|语气|视角)(?:来)?(?:回答|回应|写|说|作答))';
-    const en="(?:please\\s+)?(?:write\\s+"+name+"['’]s\\s+(?:reply|response|dialogue)|(?:reply|respond|speak)\\s+as\\s+"+name+"(?=\\s|[.!?,]|$))";
-    return new RegExp(clause+'(?:'+cn+'|'+en+')','iu').test(command);
+    const command=outsideSpeech(spokenInput(text,player,''));
+    const escape=name=>name.replace(/[.*+?^${}()|[\]\\]/gu,'\\$&');
+    const clause='(?:^|[。！？；，：、,.!?;:\\n（(]\\s*)(?:然后|接着|这次|本轮)?(?:请(?:你)?|麻烦(?:你)?|please\\s+)?';
+    const controls=[];
+    for (const [isPlayer,alias] of [[true,[player,'玩家','我']],[false,[character,'角色']]]) {
+        const name='(?:'+[...new Set(alias.filter(Boolean))].map(escape).join('|')+')';
+        const cn='(?:(?:代写|续写|写(?:出)?|让|替)\\s*'+name+
+            '([^。！？；，,\\n]{0,36}?)(?:回答|答话|作答|回应|应答|回话|发言|台词|开口|说话|独白|行动|动作|怎么做|怎样做)|(?:以|用)\\s*'+name+
+            '(?:自己)?的(?:口吻|身份|语气|视角)(?:来)?(?:回答|回应|写|说|作答))';
+        const possessive=isPlayer?name+"['’]s|my|the player['’]s":name+"['’]s|the character['’]s";
+        const en="(?:write\\s+(?:"+possessive+")\\s+(?:reply|response|dialogue)|(?:reply|respond|speak)\\s+as\\s+"+name+"(?=\\s|[.!?,]|$))";
+        const pattern=new RegExp(clause+"(不要|别|禁止|勿|do not\\s+|don['’]t\\s+|never\\s+)?(?:"+cn+'|'+en+')','giu');
+        for (const match of command.matchAll(pattern)) {
+            if (match[1] && !isPlayer || /听(?:见|到|着)?|等(?:待)?|观察|看着|记录|复述/u.test(match[2]||'')) continue;
+            controls.push({at:match.index,write:isPlayer && !match[1]});
+        }
+    }
+    return controls.sort((a,b)=>a.at-b.at).at(-1)?.write??false;
 }
 
 // Use only phrases explicitly described as habitual in this character card.
@@ -52,6 +67,15 @@ export function characterPhrases(description='') {
     return [...new Set([...description.matchAll(declaration)].map(m=>m[1].trim()).filter(Boolean))];
 }
 
+// Presets choose their own message roles and may mix text with media. Apply
+// card ownership to text parts while preserving other provider fields.
+export function mapPromptText(messages,transform) {
+    return messages.map(m=>{
+        if (typeof m.content==='string') return {...m,content:transform(m.content)};
+        if (!Array.isArray(m.content)) return m;
+        return {...m,content:m.content.map(p=>typeof p?.text==='string'?{...p,text:transform(p.text)}:p)};
+    });
+}
 export function scopeStorySetup(messages,scenario='',setup={}) {
     const openingClock=/((?:钟面|时钟|挂钟|墙上的钟|钟盘|钟)[^，。！？；\n]{0,10}?指(?:着|向|到|在)?)[ \t]*(?:[〇零一二两三四五六七八九十\d]{1,3}点(?:钟|整|半|一刻|三刻|[零一二三四五六七八九十\d]{1,3}分)?|\d{1,2}[:：]\d{2})/gu;
     const scenarioInTurn=(setup.currentClock || setup.sourceQuestion || setup.verbatim)?scenario.replace(openingClock,'$1当时的刻度'):scenario;

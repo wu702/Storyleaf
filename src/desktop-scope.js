@@ -35,6 +35,12 @@ export async function assemble(spec) {
     app.setCharacterId(0);app.setCharacterName(character);app.setUserName(player,{toastPersonaNameChange:false});
     cancelDebounce(app.saveSettingsDebounced);
     app.chat.splice(0,app.chat.length,...history.map(r=>({is_user:r.role==='user',name:r.name,mes:r.content,extra:{}})));
+    // The upstream desktop assembler reads at-depth extensions from its own
+    // document. Replace this private iframe's previous task data on every ask.
+    for (const key of Object.keys(app.extension_prompts)) delete app.extension_prompts[key];
+    for (const [key,prompt] of Object.entries(inputs.extensionPrompts)) {
+        app.setExtensionPrompt(key,prompt.value,prompt.position,prompt.depth,false,prompt.role);
+    }
     const [messages]=await completion.prepareOpenAIMessages(inputs,true);
     const {generate_data}=await completion.createGenerationParameters(settings,model,'normal',messages);
     return generate_data;

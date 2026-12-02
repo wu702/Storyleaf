@@ -1,6 +1,9 @@
 // Derived, per-story indexes. Postings are kept separately for each witness.
-import {journalRelevance,judgmentSlot,sceneQuery} from './journal.js';
+import {journalRelevance,judgmentSlot,personalJudgment,sceneQuery} from './journal.js';
+import {sourceAllows} from './attribution.js';
 import {decisionFacet,decisionFacets} from './decision.js';
+import {isOpenObligation,legacyAgreement,obligationKey,proposedChange} from './obligations.js';
+import {spatialFact,spatialSlot,spatialKeys} from './geography.js';
 
 
 function terms(value) {
@@ -18,14 +21,20 @@ function posting(map,key) {
     return map.get(key);
 }
 
-const continuingKinds=new Set(['时间','物品','地点','在场','职责','能力','约定','关系','态度']);
-const persistent=note=>note.mode==='state' && continuingKinds.has(note.kind);
+const continuingKinds=new Set(['时间','物品','地点','在场','职责','能力','约定','事项','关系','态度']);
+const persistent=note=>note.mode==='state' && continuingKinds.has(note.kind) && (note.kind!=='事项' || isOpenObligation(note));
+const custody=n=>n.kind==='物品' && /持有|保管人|归属/u.test(n.slot);
 function slotKey(note) {
+    const space=spatialSlot(note);
+    if (space) return space;
+    const described=spatialFact(note);
+    if (described && described.standing!=='observed') return JSON.stringify(['地点说法',note.speaker||note.subject,note.slot,note.kind]);
+    if (note.kind==='事项' || legacyAgreement(note)) return obligationKey(note);
     const judgment=judgmentSlot(note);
     if (judgment) return judgment;
     if (['关系','态度'].includes(note.kind)) return JSON.stringify([note.kind,note.subject,note.target,note.condition,note.slot]);
     if (['在场','地点','健康','姿态','衣着','意图','心事','判断'].includes(note.kind)) return JSON.stringify([note.kind,note.subject,note.slot]);
-    if (note.kind==='物品' && /持有|持有人|保管人|归属/u.test(note.slot)) return JSON.stringify(['物品持有人',note.subject]);
+    if (custody(note)) return JSON.stringify(['物品持有人',note.subject]);
     return note.slot;
 }
 
@@ -35,8 +44,12 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
     const termScopes=new Map(), slotScopes=new Map();
     let groupSequence=0;
     const qualified=new Map();
-    const byDecision=new Map();
+    const byDecision=new Map(), issuesByPair=new Map(), issueDependents=new Map();
+    const pairKey=(a,b)=>JSON.stringify([a,b].sort());
+    const issueCache=new Map();
+    const invalidateIssues=()=>issueCache.clear();
     const literalBySource=new Map(), privateByOwner=new Map(), privateBySource=new Map();
+    const placesByAudience=new Map(),placesByKey=new Map();
     function speechBounds(n) {
         if (!Number.isInteger(n.quoteStart) || !n.quote) return null;
         return [n.quoteStart,n.quoteStart+n.quote.length];
@@ -45,6 +58,12 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
     // of that same sentence share one source. A second label for that span
     // cannot create an independent witness or survive its withdrawal.
     function speechAllows(n,viewer) {
+        if (viewer!==null) {
+            const row=rowById(n.source);
+            if (!row) return false;
+            const start=n.quoteStart??row.text.indexOf(n.quote);
+            if (!sourceAllows(row,viewer,start,n.quote.length)) return false;
+        }
         const span=speechBounds(n);
         if (viewer!==null && span) for (const entry of privateBySource.get(n.source)||[]) {
             if (entry.subject===viewer || entry.sourceRevision!==n.sourceRevision) continue;
@@ -92,7 +111,7 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
         return {key,members};
     }
     function termsFor(note) {
-        return ['', ...(persistent(note)?['@continuity']:[]), ...terms([note.subject,note.target,note.value,note.quote,note.speaker,note.condition,note.matter,note.dimension,note.permission].join(' '))];
+        return ['', ...(persistent(note)?['@continuity']:[]), ...terms([note.subject,note.target,note.value,note.quote,note.speaker,note.condition,note.topic,note.phase,note.matter,note.dimension,note.permission].join(' '))];
     }
     function scopeKey(scope,key) {return JSON.stringify([scope,key]);}
     function register(directory,key,scope) {
@@ -106,6 +125,7 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
         map.get(key).add(id,order);
     }
     function add(note,owner) {
+        invalidateIssues();
         const {key,members}=audience(note);
         let group=audiences.get(key);
         if (!group) {
@@ -114,6 +134,8 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
         }
         group.count++;
         notes.set(note.id,{note,owner,group:group.id});
+        if (note.kind==='事项' || legacyAgreement(note))
+            addSorted(issuesByPair,pairKey(note.subject,note.target),note.id,rowById(owner).index);
 
         const facet=decisionFacet(note);
         if (facet) addSorted(byDecision,JSON.stringify([note.subject,facet]),note.id,rowById(owner).index);
@@ -131,6 +153,8 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
             }
         }
         const order=rowById(owner).index;
+        if (spatialFact(note)) addSorted(placesByAudience,group.id,note.id,order);
+        for (const key of spatialKeys(note)) addSorted(placesByKey,scopeKey(group.id,key),note.id,order);
         for (const word of termsFor(note)) for (const scope of [group.id,null]) {
             const bucket=scopeKey(scope,word);
             if (!byViewer.has(bucket)) {
@@ -138,47 +162,80 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
             }
             addSorted(byViewer,bucket,note.id,order);
         }
-        if (note.slot || note.matter) {
+        if (note.slot || note.matter || spatialSlot(note)) {
             const key=slotKey(note);
             register(slotScopes,key,group.id);
             for (const scope of [group.id,null]) addSorted(slots,versionBucket(key,scope),note.id,order);
         }
         if (note.revises) posting(successors,note.revises).add(note.id);
+        if (note.inheritsIssue) posting(issueDependents,note.linkedTo).add(note.id);
     }
     function drop(map,key,id) {
         const set=map.get(key);
         if (set?.delete(id) && !set.size) map.delete(key);
     }
     function remove(note) {
+        invalidateIssues();
         const {key,members}=audience(note);
         const group=audiences.get(key);
+        if (spatialFact(note)) drop(placesByAudience,group.id,note.id);
+        for (const key of spatialKeys(note)) drop(placesByKey,scopeKey(group.id,key),note.id);
         if (--group.count===0) {audiences.delete(key);membersByGroup.delete(group.id);trackNames(members,-1);for (const member of members) drop(actorGroups,member,group.id);}
         for (const word of termsFor(note)) for (const scope of [group.id,null]) {
             const bucket=scopeKey(scope,word);
             drop(byViewer,bucket,note.id);
             if (scope!==null && !byViewer.has(bucket)) drop(termScopes,word,scope);
         }
-        if (note.slot || note.matter) for (const scope of [group.id,null]) {
+        if (note.slot || note.matter || spatialSlot(note)) for (const scope of [group.id,null]) {
             const key=slotKey(note), k=versionBucket(key,scope);drop(slots,k,note.id);
             if (!slots.has(k) && scope!==null) drop(slotScopes,key,scope);
         }
         const facet=decisionFacet(note);
         if (facet) drop(byDecision,JSON.stringify([note.subject,facet]),note.id);
+        if (note.kind==='事项' || legacyAgreement(note)) drop(issuesByPair,pairKey(note.subject,note.target),note.id);
         drop(literalBySource,note.source,note);
         drop(privateByOwner,JSON.stringify([note.subject,note.kind]),note.id);drop(privateBySource,note.source,note);
 
         notes.delete(note.id);
         if (note.revises) drop(successors,note.revises,note.id);
+        if (note.inheritsIssue) drop(issueDependents,note.linkedTo,note.id);
     }
-    function supported(id,before=Infinity,path=new Set(),budget={left:64}) {
+    // A long series of amendments is a linear chain. Check each inherited
+    // referent once per viewer/revision; the bounded branching proof search is
+    // reserved for actual inferences, not for counting turns in a conversation.
+    function inheritedIssue(note,viewer) {
+        if (!note.inheritsIssue) return true;
+        if (!issueCache.has(viewer)) {
+            if (issueCache.size>=12) issueCache.clear();
+            issueCache.set(viewer,new Map());
+        }
+        const cache=issueCache.get(viewer),walked=new Set();
+        let child=note,ok=true;
+        while (child.inheritsIssue) {
+            if (cache.has(child.id)) {ok=cache.get(child.id);break;}
+            if (walked.has(child.id)) {ok=false;break;}
+            walked.add(child.id);
+            const parent=notes.get(child.linkedTo)?.note;
+            const from=parent && rowById(parent.source),to=rowById(child.source);
+            if (!parent || parent.sourceRevision!==child.issueRevision || !from || !to || from.index>to.index ||
+                (from.index===to.index && parent.quoteStart>=child.quoteStart) || !promptAllows(parent.id) ||
+                !supported(parent.id,Infinity,new Set(),{left:64},false) ||
+                (viewer!==null && !knows(parent.id,viewer,{left:64},false))) {ok=false;break;}
+            child=parent;
+        }
+        for (const id of walked) cache.set(id,ok);
+        return ok;
+    }
+    function supported(id,before=Infinity,path=new Set(),budget={left:64},checkIssue=true) {
         if (--budget.left<0 || path.size>=12 || path.has(id)) return false;
         const entry=notes.get(id);
         if (!entry || entry.note.withdrawn || entry.note.held) return false;
         const n=entry.note, row=rowById(n.source), owner=rowById(entry.owner);
         if (!row || row.rev!==n.sourceRevision || !owner || owner.index>=before || !speechAllows(n,null)) return false;
         path.add(id);
-        const ok=(n.dependsOn||[]).every(parent=>{
+        const ok=(!checkIssue || inheritedIssue(n,null)) && (n.dependsOn||[]).every(parent=>{
             if (!supported(parent,owner.index,path,budget)) return false;
+            if (n.dependencyRevisions?.[parent] && notes.get(parent).note.sourceRevision!==n.dependencyRevisions[parent]) return false;
             return notes.get(parent).note.mode!=='state' || currentAt(parent,null,owner.index,path,budget);
         });
         path.delete(id);
@@ -189,13 +246,23 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
         return !!viewer && !!note && note.audienceStatus!=='未明' &&
             supported(id,before) && knows(id,viewer) && promptAllows(id);
     }
-    function knows(id,viewer,budget={left:64}) {
+    function knows(id,viewer,budget={left:64},checkIssue=true) {
         if (--budget.left<0) return false;
         const entry=notes.get(id), n=entry?.note, audience=membersByGroup.get(entry?.group);
         if (!n || !speechAllows(n,viewer) || (!audience.has('*') && (qualified.has(viewer) || !audience.has(viewer)))) return false;
         // A derived inference cannot silently make a private premise public.
         // A later firsthand observation or witnessed disclosure has its own evidence.
-        return (n.dependsOn||[]).every(parent=>knows(parent,viewer,budget));
+        return (!checkIssue || inheritedIssue(n,viewer)) &&
+            (n.dependsOn||[]).every(parent=>knows(parent,viewer,budget));
+    }
+    // An identification witnessed in a past event may later be corrected.
+    // Only a supported correction known to this viewer at this point counts.
+    function corrected(id,viewer,before=Infinity) {
+        for (const replacement of successors.get(id)||[]) {
+            const next=notes.get(replacement)?.note;
+            if ((next?.mode==='end' || next?.mode==='correction') && visible(replacement,viewer,before)) return true;
+        }
+        return false;
     }
     function currentAt(id,viewer,before,path=new Set(),budget={left:64}) {
         const entry=notes.get(id);
@@ -203,7 +270,7 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
         const {note,owner}=entry;
         const after=rowById(owner).index;
         let checked=0;
-        if (note.slot || note.matter) {
+        if (note.slot || note.matter || spatialSlot(note)) {
             const bounds={partial:false};
             const key=slotKey(note);
             const scopes=scopesFor(viewer,slotScopes.get(key),bounds);
@@ -214,18 +281,54 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
                 for (const other of list.latest(65,before)) {
                     if (orderOf(other)<after) break;
                     if (other===id) continue;
-                    if (orderOf(other)===after && notes.get(other).note.value===note.value && notes.get(other).note.permission===note.permission) continue;
-                    if (viewer!==null && !knows(other,viewer)) continue;
+                    const otherNote=notes.get(other).note;
+                    if (spatialFact(note)) {
+                        const previousPlace=spatialFact(note),newPlace=spatialFact(otherNote);
+                        if (otherNote.mode==='event' && !(newPlace?.movement==='depart' && newPlace.place===previousPlace.place)) continue;
+                        if (newPlace?.standing!==previousPlace.standing) continue;
+                        if (orderOf(other)===after) {
+                            const order=rowById(otherNote.source).index-rowById(note.source).index ||
+                                otherNote.quoteStart-note.quoteStart || otherNote.quote.length-note.quote.length;
+                            if (order<0 || (order===0 && otherNote.value===note.value)) continue;
+                        }
+                    }
+                    if (personalJudgment(note)) {
+                        if (otherNote.mode==='event') continue;
+                        if (orderOf(other)===after) {
+                            const delta=rowById(otherNote.source).index-rowById(note.source).index || otherNote.quoteStart-note.quoteStart;
+                            if (delta<0) continue;
+                        }
+                    }
+                    if (custody(note)) {
+                        // Ending A's custody is compatible with the new state
+                        // "held by B" on the very same witnessed transfer.
+                        if (otherNote.mode==='event' || (otherNote.mode!=='state' && otherNote.revises!==id)) continue;
+                        if (orderOf(other)===after && otherNote.mode==='state') {
+                            const delta=rowById(otherNote.source).index-rowById(note.source).index || otherNote.quoteStart-note.quoteStart;
+                            if (delta<0) continue;
+                        }
+                    }
+                    if ((note.kind==='事项' || legacyAgreement(note)) && !proposedChange(note) && proposedChange(notes.get(other).note)) continue;
+                    if (note.kind==='事项' && orderOf(other)===after) {
+                        const newer=notes.get(other).note;
+                        const delta=rowById(newer.source).index-rowById(note.source).index || newer.quoteStart-note.quoteStart ||
+                            newer.quote.length-note.quote.length || other.localeCompare(id);
+                        if (delta<0) continue;
+                    }
+                    if (note.kind!=='事项' && orderOf(other)===after && notes.get(other).note.value===note.value && notes.get(other).note.permission===note.permission) continue;
+                    if (viewer!==null && (!knows(other,viewer) || !promptAllows(other))) continue;
                     if (++checked>64 || supported(other,before,path,budget) || budget.left<=0) return false;
                 }
             }
         }
         for (const newer of successors.get(id)||[]) {
             const next=notes.get(newer)?.note;
+            if (spatialFact(note) && (spatialFact(next)?.standing!==spatialFact(note).standing || next?.mode==='event')) continue;
+            if (personalJudgment(note) && next?.mode==='event') continue;
             if (['在场','地点','健康','姿态','衣着','意图','心事','判断'].includes(note.kind) &&
                 (note.kind!==next?.kind || note.subject!==next.subject)) continue;
             if (++checked>96) return false;
-            if ((viewer===null || knows(newer,viewer)) && (supported(newer,before,path,budget) || budget.left<=0)) return false;
+            if ((viewer===null || (knows(newer,viewer) && promptAllows(newer))) && (supported(newer,before,path,budget) || budget.left<=0)) return false;
         }
         return true;
     }
@@ -257,26 +360,76 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
         const bounds={partial:words.length>64 || qualified.has(viewer)};
         const groups=key=>scopesFor(viewer,termScopes.get(key),bounds);
         const get=(who,key)=>byViewer.get(JSON.stringify([who,key]));
+        const historic=/当时|起初|最早|最初|开场|原先|原本|后来|经过|改过|改口|变过|第\s*\d+\s*楼|\boriginally\b|\bat first\b|\bused to\b|\bhow .{0,32}changed\b/iu.test(query);
         const termGroups=keys.map(key=>groups(key).map(w=>get(w,key)).filter(Boolean))
             .filter(a=>a.length).sort((a,b)=>a.reduce((s,v)=>s+v.size,0)-b.reduce((s,v)=>s+v.size,0));
         const offer=(id,score)=>{
             if (scores.has(id) || scores.size<96) scores.set(id,(scores.get(id)||0)+score);
             else bounds.partial=true;
         };
+        if (historic) for (const group of termGroups.slice(0,8)) for (const list of group) {
+            for (const id of list.blocks[0].slice(0,5)) if (orderOf(id)<before) offer(id,2+Math.log2(1+notes.size/list.size));
+        }
         for (const group of termGroups.slice(0,12))
             for (const list of group) for (const id of list.latest(20,before)) offer(id,1+Math.log2(1+notes.size/list.size));
         for (const w of groups('@continuity')) for (const id of get(w,'@continuity')?.latest(16,before)||[]) offer(id,0);
         for (const w of groups('')) for (const id of get(w,'')?.latest(20,before)||[]) offer(id,0);
+        // A search for yesterday's wording must also find the latest visible
+        // revision, even when today's correction uses entirely different words.
+        const linkedMatches=new Set();
+        if (viewer!==null) {
+            const explored=new Set();
+            for (const [id,score] of [...scores]) {
+                const n=notes.get(id)?.note;
+                if (!score || !n || !(n.slot || n.matter) || !visible(id,viewer,before)) continue;
+                if (n.mode!=='state' || currentAt(id,viewer,before)) continue;
+                // Explicit revisions can change a preference into a boundary.
+                // Follow those links only from an on-topic, witnessed origin.
+                if (personalJudgment(n) && journalRelevance(n,query)>0) {
+                    const queue=[id],seen=new Set(queue);
+                    for (let i=0;i<queue.length;i++) {
+                        for (const child of successors.get(queue[i])||[]) {
+                            if (seen.has(child)) continue;
+                            if (seen.size>=32) {bounds.partial=true;break;}
+                            seen.add(child);
+                            if (!visible(child,viewer,before)) continue;
+                            const fresh=notes.get(child)?.note;
+                            if (!personalJudgment(fresh) || fresh.mode==='event') continue;
+                            if (fresh.mode!=='state' || currentAt(child,viewer,before)) {
+                                linkedMatches.add(child);
+                                scores.set(child,Math.max(scores.get(child)||0,score+1));
+                            } else queue.push(child);
+                        }
+                    }
+                }
+                const key=slotKey(n);
+                if (explored.has(key)) continue;
+                explored.add(key);
+                for (const scope of scopesFor(viewer,slotScopes.get(key),bounds)) {
+                    const list=slots.get(versionBucket(key,scope));
+                    for (const candidate of list?.latest(12,before)||[]) {
+                        if (!visible(candidate,viewer,before)) continue;
+                        const next=notes.get(candidate).note;
+                        if (next.mode==='state' && !currentAt(candidate,viewer,before)) continue;
+                        if (candidate!==id) scores.set(candidate,Math.max(scores.get(candidate)||0,score+1));
+                        break;
+                    }
+                }
+            }
+        }
         const valid=[];
         for (const [id,score] of scores) {
             if (viewer===null ? !supported(id,before) || !promptAllows(id) : !visible(id,viewer,before)) continue;
             const {note,owner}=notes.get(id);
             const closed=note.mode==='end' || note.mode==='correction' || (note.mode==='state' && !currentAt(id,viewer,before));
             const relevant=viewer===null?null:journalRelevance(note,query);
-            if (relevant===0) continue;
-            if (!closed || (viewer!==null && ['end','correction'].includes(note.mode) && score>0)) {
-                valid.push({note,score:relevant===null?score:score+Math.min(8,relevant)*2,
-                    order:rowById(owner).index,priority:persistent(note)?3:0,dossier:relevant!==null});
+            if (relevant===0 && !linkedMatches.has(id)) continue;
+            // Closed matters remain accessible on a related question or while
+            // the result is fresh; they take no reserved continuity budget.
+            if (note.kind==='事项' && !isOpenObligation(note) && viewer!==null && score===0 && !historic) continue;
+            if (!closed || (historic && viewer!==null && score>0 && note.mode==='state') || (viewer!==null && ['end','correction'].includes(note.mode) && score>0)) {
+                valid.push({note,historical:closed,score:relevant===null?score:score+Math.min(8,relevant)*2,
+                    order:rowById(owner).index,priority:closed?0:persistent(note)?3:0,dossier:relevant!==null});
             }
         }
         const ranked=valid.sort((a,b)=>(b.score+b.priority)-(a.score+a.priority) || b.order-a.order);
@@ -316,7 +469,29 @@ export function evidenceIndex(rowById,withdrawnSpans={}) {
         }
         return result;
     }
-    return {add,remove,select,interior,decisions,supported,knows,visible,currentAt,promptAllows,entry:id=>notes.get(id),people:()=>[...actorGroups.keys()].filter(name=>name!=='*')};
+    const dependentOwners=id=>[...(issueDependents.get(id)||[])].map(child=>notes.get(child)?.owner).filter(Boolean);
+    function sharedIssues(a,b,before) {
+        const list=issuesByPair.get(pairKey(a,b));
+        if (!list) return [];
+        return [...list.latest(96,before)].filter(id=>visible(id,a,before) && visible(id,b,before))
+            .map(id=>({note:notes.get(id).note,current:currentAt(id,a,before) && currentAt(id,b,before)}));
+    }
+    function geography(viewer,before=Infinity,limit=Infinity,keys) {
+        if (!viewer) return [];
+        const groups=new Set([...(actorGroups.get(viewer)||[]),...(actorGroups.get('*')||[])]);
+        const candidates=[],seen=new Set();
+        for (const group of groups) {
+            const lists=keys?keys.map(key=>placesByKey.get(scopeKey(group,key))):[placesByAudience.get(group)];
+            for (const list of lists) for (const id of list?.latest(limit,before)||[]) {
+                if (seen.has(id) || !visible(id,viewer,before)) continue;
+                seen.add(id);
+                const n=notes.get(id).note;
+                candidates.push({note:n,current:currentAt(id,viewer,before),floor:rowById(n.source).index});
+            }
+        }
+        return candidates.sort((a,b)=>b.floor-a.floor || b.note.quoteStart-a.note.quoteStart).slice(0,keys?limit*keys.length:limit);
+    }
+    return {add,remove,select,interior,decisions,sharedIssues,geography,supported,knows,visible,currentAt,corrected,promptAllows,dependentOwners,invalidateIssues,entry:id=>notes.get(id),people:()=>[...actorGroups.keys()].filter(name=>name!=='*')};
 }
 
 // Most words have a short posting. Only a long posting is split into small

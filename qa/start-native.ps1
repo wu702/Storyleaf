@@ -4,7 +4,11 @@ $base=(Resolve-Path -LiteralPath $Root).Path
 if ((Split-Path $base -Leaf) -ne 'storyleaf-release-hosts') {throw 'Unexpected lab root'}
 $dir=Join-Path $base 'native'
 $exe=Join-Path $dir 'TauriTavern.exe'
-if ((Get-FileHash -LiteralPath $exe).Hash -ne '22031eb1d6dc6a3a517091d0cbcedeb6c4f9a1355cf0be84d2f46abd8fad815d') {throw 'Unexpected portable binary'}
+$portableHashes=@(
+    '22031eb1d6dc6a3a517091d0cbcedeb6c4f9a1355cf0be84d2f46abd8fad815d' # v2.5.0
+    '4ab371dbcbd6ba1f7f78ebd8a121f47e6e9c4bc6c23e7ab97d0921f834a2bf73' # v2.5.1
+)
+if ((Get-FileHash -LiteralPath $exe).Hash -notin $portableHashes) {throw 'Unexpected portable binary'}
 if (Get-Process TauriTavern -ErrorAction SilentlyContinue) {throw 'Another TauriTavern instance is running'}
 if (Get-NetTCPConnection -State Listen -LocalPort 19841 -ErrorAction SilentlyContinue) {throw 'Lab debugging port is occupied'}
 $psi=[Diagnostics.ProcessStartInfo]::new($exe)

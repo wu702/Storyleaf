@@ -1,4 +1,6 @@
+import {uiLocale,uiText,uiStatus} from './i18n.js';
 import {categories} from './genres.js';
+import {duration,usageText} from './metrics.js';
 import {evidenceDescription,journalLine} from './journal.js';
 
 export async function copyText(text) {
@@ -17,32 +19,42 @@ export async function copyText(text) {
 }
 
 export function drawer(anchor) {
+    let languageMode='auto',locale=uiLocale('auto');
+    const t=(key,values)=>uiText(locale,key,values);
     const root = document.createElement('details');
     const memory = document.createElement('dialog');
     const cuePage=document.createElement('dialog');
     const settingsPage=document.createElement('dialog');
+    const fullPage=document.createElement('dialog');
+    fullPage.id='tw-full';fullPage.setAttribute('aria-labelledby','tw-full-title');
     settingsPage.id='tw-settings';settingsPage.setAttribute('aria-labelledby','tw-settings-title');
     cuePage.id='tw-cue';cuePage.setAttribute('aria-labelledby','tw-cue-title');
     memory.id='tw-memory'; memory.setAttribute('aria-labelledby','tw-memory-title');
     root.id='tw-drawer'; root.hidden=true;
     root.innerHTML = `
-        <summary class="tw-heading"><span class="tw-mark" aria-hidden="true"></span><button id="tw-settings-entry" aria-label="叙笺设置" aria-haspopup="dialog" aria-controls="tw-settings" title="叙笺设置"><strong>叙笺</strong></button><button id="tw-cue-entry" aria-haspopup="dialog" aria-controls="tw-cue">正文提示</button><button id="tw-memory-entry" aria-haspopup="dialog" aria-controls="tw-memory" aria-label="现场与记忆" title="现场与记忆">记忆</button><span class="tw-toggle" aria-label="展开或收起候选" title="展开或收起候选"><span class="tw-arrow" aria-hidden="true"></span></span></summary>
+        <summary class="tw-heading"><span class="tw-toggle"><i class="fa-solid fa-book-open" aria-hidden="true"></i><strong>叙笺</strong><span id="tw-toggle-label">拟回复</span></span><button id="tw-cue-entry" aria-haspopup="dialog" aria-controls="tw-cue">正文提示</button><button id="tw-memory-entry" aria-haspopup="dialog" aria-controls="tw-memory" aria-label="现场与记忆">记忆</button></summary>
         <div class="tw-sheet">
-            <div class="tw-workbench"><div class="tw-controls">
-                <label>候选方向<select id="tw-category" aria-label="候选方向"></select></label>
-                <div class="tw-generation-actions"><button id="tw-generate">生成候选</button><button id="tw-cancel" hidden>停止候选</button></div>
+            <header class="tw-drawer-title"><h2 id="tw-player-heading">为玩家拟回复</h2><button id="tw-settings-entry" aria-haspopup="dialog" aria-controls="tw-settings">设置</button></header>
+            <p id="tw-pov-note" class="tw-field-help"></p>
+            <div class="tw-workbench">
+                <details id="tw-brief"><summary id="tw-brief-label">本批要求</summary>
+                    <label>候选方向<select id="tw-category" aria-label="候选方向"></select></label>
+                    <label>玩家旁白<select id="tw-pov" aria-label="本线玩家旁白人称"><option value="follow">跟随原文</option><option value="first">第一人称</option><option value="second">第二人称</option><option value="third">第三人称</option><option value="omit">省略主语</option></select></label>
+                    <p id="tw-direction-help" class="tw-field-help" hidden>写下想推进的事。候选供玩家选择；正文提示由角色在指定的回复中使用。</p>
+                    <textarea id="tw-direction" aria-describedby="tw-direction-help" rows="2" placeholder="例如用第三人称，接着问下一班" aria-label="本批要求或导演意图"></textarea>
+                    <button type="button" id="tw-director-apply" hidden>设为下一条正文提示</button>
+                </details>
+                <div class="tw-generation-actions"><button id="tw-generate">生成候选</button><button id="tw-cancel" hidden>停止</button></div>
             </div>
-            <details id="tw-brief"><summary id="tw-brief-label">本批要求</summary><p id="tw-direction-help" class="tw-field-help" hidden>写下你想推进的事。点「生成候选」会给出玩家的不同做法，选中并发送后才进入剧情。点「设为下一条正文提示」会登记这次要求，等你下次发送消息时由角色回应。</p><textarea id="tw-direction" aria-describedby="tw-direction-help" rows="2" placeholder="例如用第三人称，接着问下一班" aria-label="本批要求或导演意图"></textarea><button type="button" id="tw-director-apply" hidden>设为下一条正文提示</button>
-            </details></div>
-            <div id="tw-status" role="status"><span id="tw-card-status"></span><span id="tw-story-status"></span><span id="tw-memory-status"></span></div>
-            <details id="tw-timing" hidden><summary></summary><ol></ol></details>
-            <div class="tw-story-actions"><button id="tw-story" hidden title="沿用上一条玩家消息，重试未完成的正文">重试正文</button><button id="tw-keep" hidden>保留截停正文并记事</button></div>
+            <div id="tw-status"><div class="tw-card-progress"><span id="tw-card-status" role="status"></span><button id="tw-refill" hidden>补卡</button></div><p id="tw-run-error" role="alert"></p></div>
             <div id="tw-cards" role="region" aria-label="玩家候选"></div>
+            <div class="tw-story-actions"><button id="tw-story" hidden title="沿用上一条玩家消息，重试未完成的正文">重试正文</button><button id="tw-keep" hidden>保留截停正文并记事</button></div>
         </div>`;
     settingsPage.innerHTML=`<header class="tw-cue-header"><h2 id="tw-settings-title">叙笺设置</h2><button id="tw-settings-back" aria-label="返回聊天">‹ 返回</button></header>
         <div class="tw-settings-form"><div class="tw-preference-fields">
+                    <label>界面语言<select id="tw-language"><option value="auto">跟随酒馆</option><option value="zh">简体中文</option><option value="en">English</option></select></label>
                     <label>本轮人物依据<select id="tw-pref-evidence"><option value="light">轻量 · 最多 2 条</option><option value="standard">标准 · 最多 5 条</option><option value="rich">丰富 · 最多 7 条</option></select></label>
-                    <label>候选条数<select id="tw-pref-count"><option value="auto">自动</option><option value="1">最多 1 条</option><option value="2">最多 2 条</option><option value="3">最多 3 条</option><option value="4">最多 4 条</option></select></label>
+                    <label>候选条数<select id="tw-pref-count"><option value="auto">自动（至少 1 张）</option><option value="1">固定 1 张</option><option value="2">固定 2 张</option><option value="3">固定 3 张</option><option value="4">固定 4 张</option></select></label>
                     <label>候选篇幅<select id="tw-pref-length"><option value="auto">随场景</option><option value="short">精简</option><option value="expanded">展开</option></select></label>
                 </div>
                 <details class="tw-advanced"><summary>输出上限与长期文风</summary>
@@ -56,53 +68,117 @@ export function drawer(anchor) {
                     <small>候选上限也用于补写。审卡和记事各有独立预算。长期文风适用于本账号的受管单聊，本轮写作要求优先。</small>
                     <button id="tw-pref-save">保存输出与文风</button><span id="tw-pref-status" role="status"></span>
                 </details>
-                <div class="tw-preference-footer"><small>前三项选好即保存。恢复默认会清空自定义上限和文风。</small><button id="tw-pref-reset">恢复默认</button></div></div>`;
+                <details id="tw-timing" class="tw-advanced"><summary>最近一次运行</summary><div class="tw-run-body">
+                    <dl id="tw-batch-receipt"></dl><p id="tw-story-status"></p><p id="tw-memory-status"></p><ol></ol>
+                </div></details>
+                <div class="tw-preference-footer"><small>前三项选好即保存。恢复默认会清空自定义上限和文风。</small><button id="tw-pref-reset">恢复默认</button></div><small id="tw-version" hidden></small></div>`;
+    fullPage.innerHTML=`<header class="tw-cue-header"><h2 id="tw-full-title"></h2><button id="tw-full-back">返回聊天</button></header>
+        <p id="tw-full-body"></p><div class="tw-full-actions"><button data-action="insert">放入输入框</button><button data-action="copy">复制</button><button data-action="send">直接发送这条</button></div><p id="tw-full-status" role="status"></p>`;
     cuePage.innerHTML=`<header class="tw-cue-header"><h2 id="tw-cue-title">正文提示</h2><button id="tw-cue-back" aria-label="返回聊天">‹ 返回</button></header>
         <div class="tw-cue-form">
             <label for="tw-cue-text">让正文留意什么</label>
             <textarea id="tw-cue-text" rows="3" maxlength="500" placeholder="例如，等交接完成再问她的打算"></textarea>
-            <label class="tw-cue-count">第 <input id="tw-cue-turn" aria-label="第几条有效正文回复" type="number" inputmode="numeric" min="1" max="20" value="1"> 条正文回复</label>
+            <label class="tw-cue-count">用于第几条正文回复 <input id="tw-cue-turn" aria-label="第几条有效正文回复" type="number" inputmode="numeric" min="1" max="20" value="1"></label>
             <p>填 1 用于下一条。候选和失败回复不计，同一条重新生成沿用原提示。</p>
             <div id="tw-cue-state" role="status"></div><div id="tw-cue-error" role="alert"></div>
             <div class="tw-actions"><button id="tw-arm">设定提示</button><button id="tw-disarm">撤下提示</button></div>
         </div>`;
     memory.innerHTML=`<div class="tw-memory-layout">
-        <header class="tw-memory-header"><button id="tw-back" aria-label="返回聊天">‹ 返回</button><h1 id="tw-memory-title">现场与记忆</h1></header>
+        <header class="tw-memory-header"><h1 id="tw-memory-title">现场与记忆</h1><button id="tw-back" aria-label="返回聊天">‹ 返回</button></header>
         <div class="tw-memory-scroll">
             <aside class="tw-memory-options">
                 <nav id="tw-sections" aria-label="记忆分区"></nav>
-                <label>栏目<select id="tw-view" aria-label="记忆视图"></select></label>
+                <label id="tw-view-field">栏目<select id="tw-view" aria-label="记忆视图"></select></label>
                 <label id="tw-viewer-field">谁的视角<select id="tw-viewer" aria-label="知情视角"></select></label>
                 <label id="tw-subject-field" hidden><span id="tw-subject-label">档案人物</span><select id="tw-subject"></select></label>
                 <div id="tw-target-field" class="tw-related-to" hidden><label>对谁<select id="tw-target"></select></label><button id="tw-reverse">交换方向</button></div>
-                <details id="tw-focus-options"><summary>更改正文执笔人物</summary><label>正文视角人物<input id="tw-focus" maxlength="80" placeholder="留空跟随宿主角色"></label></details>
+                <button id="tw-maintain" type="button" aria-pressed="false">维护与来源</button>
+                <details id="tw-focus-options"><summary>自定义记忆查看人物</summary><label>默认查看人物<input id="tw-focus" maxlength="80" placeholder="留空查看当前角色的记忆"></label></details>
             </aside>
-            <main class="tw-reading"><header class="tw-reading-heading"><h2 id="tw-view-title"></h2><p id="tw-view-description"></p></header><div id="tw-records"></div><div class="tw-actions"><button id="tw-newer">较新页</button><button id="tw-older">较早页</button><button id="tw-save-retry" hidden>重试记事存盘</button></div></main>
+            <main class="tw-reading"><header class="tw-reading-heading"><h2 id="tw-view-title"></h2><p id="tw-view-description"></p></header><p id="tw-person-summary" hidden></p><div id="tw-records"></div><div class="tw-actions"><button id="tw-newer">较新页</button><button id="tw-older">较早页</button><button id="tw-save-retry" hidden>重试记事存盘</button></div></main>
         </div></div>`;
-    const el = id => id==='memory' ? memory : root.querySelector('#tw-'+id) || memory.querySelector('#tw-'+id) || cuePage.querySelector('#tw-'+id) || settingsPage.querySelector('#tw-'+id);
-    for (const b of [...root.querySelectorAll('button'),...memory.querySelectorAll('button'),...cuePage.querySelectorAll('button'),...settingsPage.querySelectorAll('button')]) b.type='button';
-    for (const [id,label] of Object.entries(categories)) el('category').add(new Option(label,id));
-    const groups={'剧情':['总览','现场','摘要','地图','日历'],'人物':['心境','人物档案','人物关系','健康'],'知情':['人物知情','逐楼'],'工具':['当前注入','维护']};
-    const labels={'现场':'眼前现场','摘要':'剧情进展','心境':'心境与打算','人物知情':'消息与来源','逐楼':'逐楼依据','当前注入':'发给模型的材料','维护':'作者记事维护'};
+    const el = id => id==='memory' ? memory : root.querySelector('#tw-'+id) || memory.querySelector('#tw-'+id) || cuePage.querySelector('#tw-'+id) || settingsPage.querySelector('#tw-'+id) || fullPage.querySelector('#tw-'+id);
+    for (const b of [...root.querySelectorAll('button'),...memory.querySelectorAll('button'),...cuePage.querySelectorAll('button'),...settingsPage.querySelectorAll('button'),...fullPage.querySelectorAll('button')]) b.type='button';
+    // Capture only the authored template before adding any chat text or names.
+    // Replaying these bindings also updates native option labels and aria names.
+    const panels=[root,memory,cuePage,settingsPage,fullPage],bindings=[];
+    fetch(new URL('../manifest.json',import.meta.url)).then(r=>r.ok?r.json():null).then(manifest=>{
+        if (manifest?.version) {el('version').textContent=manifest.display_name||'Storyleaf v'+manifest.version;el('version').hidden=false;}
+    }).catch(()=>{});
+    for (const panel of panels) {
+        const walker=document.createTreeWalker(panel,NodeFilter.SHOW_TEXT);
+        for (let node; (node=walker.nextNode());) {
+            const key=node.data.trim();
+            if (key) bindings.push({node,key});
+        }
+        for (const node of panel.querySelectorAll('[aria-label],[title],[placeholder]')) {
+            for (const attr of ['aria-label','title','placeholder']) {
+                if(node.hasAttribute(attr)) bindings.push({node,attr,key:node.getAttribute(attr)});
+            }
+        }
+    }
+    const groups={'现场':['总览'],'人物':['人物档案','人物关系','心境'],'地点与路线':['地图'],'约定与日程':['日历']};
+    const labels={'总览':'现场','地图':'地点与路线','日历':'约定与日程','维护':'作者记事维护','逐楼':'逐楼','人物知情':'人物知情'};
     const remembered=new Map();
     function openGroup(group,initial) {
         const menu=el('view'),previous=menu.dataset.group;
         if(previous) remembered.set(previous,menu.value);
         menu.dataset.group=group;
-        menu.replaceChildren(...groups[group].map(view=>new Option(labels[view]||view,view)));
-        menu.value=initial||remembered.get(group)||groups[group][0];
+        const views=groups[group]||['维护','逐楼','人物知情'];
+        menu.replaceChildren(...views.map(view=>new Option(t(labels[view]||view),view)));
+        menu.value=initial||remembered.get(group)||views[0];
+        el('view-field').hidden=views.length===1;
         for(const b of el('sections').children) b.setAttribute('aria-pressed',String(b.dataset.group===group));
+        el('maintain').textContent=t(group==='维护'?'返回栏目':'维护与来源');
+        el('maintain').setAttribute('aria-pressed',String(group==='维护'));
+        el('focus-options').hidden=group!=='维护';
     }
+    let previousSection='现场';
     for (const label of Object.keys(groups)) {
         const button=document.createElement('button');
-        button.textContent=label;button.type='button';button.dataset.group=label;
-        button.onclick=()=>{openGroup(label);el('view').dispatchEvent(new Event('change'));};
+        button.textContent=t(label);button.type='button';button.dataset.group=label;
+        button.onclick=()=>{previousSection=label;openGroup(label);el('view').dispatchEvent(new Event('change'));};
         el('sections').append(button);
     }
-    function resetNavigation() {openGroup('剧情','总览');remembered.clear();}
-    resetNavigation();
+    el('maintain').onclick=()=>{
+        openGroup(el('view').dataset.group==='维护'?previousSection:'维护');el('view').dispatchEvent(new Event('change'));
+    };
+    function resetNavigation() {previousSection='现场';openGroup('现场','总览');remembered.clear();}
+    function language(value) {
+        languageMode=['zh','en'].includes(value)?value:'auto';
+        const next=uiLocale(languageMode);
+        if (next===locale && root.lang) return false;
+        locale=next;
+        const category=el('category').value;
+        for (const panel of panels) panel.lang=locale==='zh'?'zh-CN':'en';
+        for (const {node,attr,key} of bindings) {
+            if (attr) node.setAttribute(attr,t(key));else node.data=t(key);
+        }
+        el('category').replaceChildren(...Object.entries(categories).map(([id,key])=>new Option(t(key),id)));
+        el('category').value=category||'context';
+        for(const button of el('sections').children) button.textContent=t(button.dataset.group);
+        openGroup(el('view').dataset.group||'现场',el('view').value);
+        el('toggle-label').textContent=t(root.open?'收起候选':'拟回复');
+        for (const b of el('cards').querySelectorAll('[data-action]')) b.textContent=t(b.dataset.action==='full'?'全文':'放入输入框');
+        for (const id of ['full-status','cue-error','pref-status']) el(id).textContent='';
+        if (lastTiming) timings(...lastTiming);
+        return true;
+    }
+    const localeObserver=new MutationObserver(()=>{
+        if (languageMode==='auto') root.dispatchEvent(new Event('storyleaf-language'));
+    });
+    localeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
+    let lastTiming;
+    language('auto');resetNavigation();
     anchor.before(root);
-    document.body.append(memory,cuePage,settingsPage);
+    document.body.append(memory,cuePage,settingsPage,fullPage);
+    root.addEventListener('toggle',()=>{el('toggle-label').textContent=t(root.open?'收起候选':'拟回复');});
+    root.addEventListener('keydown',event=>{
+        if (event.key==='Escape' && root.open) {
+            root.open=false;root.querySelector('summary').focus({preventScroll:true});event.stopPropagation();
+        }
+    });
+    el('full-back').onclick=()=>fullPage.close();
     el('settings-entry').onclick=event=>{
         event.preventDefault();event.stopPropagation();
         if (!settingsPage.open) {
@@ -150,7 +226,7 @@ export function drawer(anchor) {
         const [r,g,b]=channels;
         const tone=.2126*r+.7152*g+.0722*b > 145 ? 'dark' : 'light';
         root.dataset.tone=tone;
-        memory.dataset.tone=tone;cuePage.dataset.tone=tone;settingsPage.dataset.tone=tone;
+        memory.dataset.tone=tone;cuePage.dataset.tone=tone;settingsPage.dataset.tone=tone;fullPage.dataset.tone=tone;
     }
     const themeObserver=new MutationObserver(matchTheme);
     for (const target of [document.body,document.documentElement]) {
@@ -161,13 +237,10 @@ export function drawer(anchor) {
         const viewport=window.visualViewport;
         const height=Math.floor(viewport?.height||window.innerHeight);
         const composer=Math.ceil(anchor.getBoundingClientRect().height);
-        const font=parseFloat(getComputedStyle(root).fontSize);
-        const narrow=anchor.clientWidth>0 && anchor.clientWidth<17*font && matchMedia('(pointer: coarse)').matches;
-        root.toggleAttribute('data-wide-input',narrow);
-        if (narrow && document.activeElement?.id==='send_textarea' && height-composer<10*font) root.open=false;
+        if (document.activeElement?.id==='send_textarea' && height-composer<155) root.open=false;
         root.style.setProperty('--tw-height',height+'px');
         root.style.setProperty('--tw-composer',composer+'px');
-        for (const dialog of [cuePage,settingsPage]) {
+        for (const dialog of [cuePage,settingsPage,fullPage]) {
             dialog.style.setProperty('--tw-height',height+'px');
             dialog.style.setProperty('--tw-center',Math.floor((viewport?.offsetTop||0)+height/2)+'px');
         }
@@ -183,36 +256,46 @@ export function drawer(anchor) {
         const viewport = window.visualViewport;
         const width = Math.min(root.clientWidth, viewport?.width ?? window.innerWidth);
         const height = viewport?.height ?? window.innerHeight;
-        if (width < 550 || height - root.getBoundingClientRect().height < 320) root.open = false;
+        if (matchMedia('(pointer: coarse)').matches || width < 620 || height - root.getBoundingClientRect().height < 280) root.open = false;
+    }
+    let fullCard=null, sendBusy=false;
+    function openFull(card,actions) {
+        fullCard=card;
+        el('full-title').textContent=card.title;
+        el('full-body').textContent=card.body;el('full-status').textContent='';
+        for (const button of fullPage.querySelectorAll('[data-action]')) {
+            const key=button.dataset.action;
+            button.disabled=key==='send' && (sendBusy || card.body.trimStart().startsWith('/'));
+            button.onclick=async()=>{
+                if (key==='copy') {
+                    const copied=await actions.copy(card);
+                    if (fullPage.open && fullCard===card) el('full-status').textContent=t(copied?'已复制全文':'可选中全文，使用系统复制。');
+                } else {fullPage.close();actions[key](card);}
+            };
+        }
+        fullPage.showModal();el('full-back').focus({preventScroll:true});
     }
     function cards(list, actions) {
-        const fragment = document.createDocumentFragment();
-        for (const card of list) {
-            const item=document.createElement('article'), title=document.createElement('strong'), body=document.createElement('span');
+        const box=el('cards');
+        if (fullPage.open && !list.includes(fullCard)) fullPage.close();
+        const prefix=list.length>=box.children.length && [...box.children].every((node,i)=>node.storyleafCard===list[i]);
+        if (!prefix) box.replaceChildren();
+        for (const card of list.slice(box.children.length)) {
+            const item=document.createElement('article'), title=document.createElement('h3'), body=document.createElement('p');
             const buttons=document.createElement('div');
-            item.className='tw-card';title.textContent=card.title;body.textContent=card.body;buttons.className='tw-card-actions';
-            for (const [key,label] of [['insert','插入'],['copy','复制'],['send','发送']]) {
-                const b=document.createElement('button');
-                b.type='button';b.textContent=label;b.dataset.action=key;
-                b.title={copy:'复制此候选',insert:'插入到当前草稿',send:'将此候选作为下一条消息发送'}[key];
-                if (key==='send' && card.body.trimStart().startsWith('/')) {
-                    b.disabled=true;b.dataset.command='true';b.title='以斜杠开头的内容可先插入草稿';
-                }
-                b.onclick=()=>actions[key](card);
-                buttons.append(b);
+            item.className='tw-card';item.storyleafCard=card;title.textContent=card.title;body.textContent=card.body;buttons.className='tw-card-actions';
+            for (const [key,label] of [['full','全文'],['insert','放入输入框']]) {
+                const button=document.createElement('button');
+                button.type='button';button.textContent=t(label);button.dataset.action=key;
+                button.onclick=()=>key==='full'?openFull(card,actions):actions.insert(card);
+                buttons.append(button);
             }
-            item.append(title,body,buttons);fragment.append(item);
+            item.append(title,body,buttons);box.append(item);
         }
-        el('cards').replaceChildren(fragment);
-    }
-    function revealCards() {
-        if (!root.open || !el('cards').firstElementChild) return;
-        const offset=el('cards').getBoundingClientRect().top-root.getBoundingClientRect().top;
-        const header=root.querySelector('.tw-heading').getBoundingClientRect().height;
-        if (offset>root.clientHeight*.45) root.scrollTop+=offset-header-6;
     }
     function setSendBusy(busy) {
-        for (const button of el('cards').querySelectorAll('[data-action="send"]:not([data-command])')) button.disabled=busy;
+        sendBusy=busy;
+        if (fullPage.open) fullPage.querySelector('[data-action="send"]').disabled=busy || fullCard.body.trimStart().startsWith('/');
     }
     function selectPeople(field,names,fallback,requested=el(field).value) {
         const select=el(field);
@@ -223,41 +306,8 @@ export function drawer(anchor) {
     function showSection() {
         const view=el('view').value;
         const name=labels[view]||view;
-        el('view-title').textContent=name;
-        el('focus-options').hidden=el('view').dataset.group!=='工具';
+        el('view-title').textContent=t(name);
         memory.dataset.view=view;
-    }
-    function injection(viewer,actor,text) {
-        showSection();
-        const box=el('records');
-        if (!text) {
-            box.textContent=actor && actor!==viewer?'正文由'+actor+'执笔。将知情视角切到该人物可查看材料。':'当前尚未登记正文材料。';
-            return;
-        }
-        const section=document.createElement('section');
-        section.className='tw-injection-card';
-        const heading=document.createElement('h2');
-        heading.textContent=actor+' · '+Array.from(text).length+' 字符';
-        section.append(heading);
-        // Preview complete lines from this exact registered value. Opening the
-        // disclosure always exposes the original wording and order.
-        const lines=text.split('\n');
-        const drivers=lines.filter(line=>/^[^·]{1,16} · 第\d+楼/u.test(line));
-        const observations=lines.filter(line=>/^第\d+楼(?:（|目前)/u.test(line));
-        const evidence=[...drivers,...observations].slice(0,4);
-        if (evidence.length) {
-            const title=document.createElement('h3'), list=document.createElement('ul');
-            title.textContent='本轮取材摘录';
-            for (const line of evidence) {
-                const item=document.createElement('li');item.textContent=line;list.append(item);
-            }
-            section.append(title,list);
-        }
-        const details=document.createElement('details'),summary=document.createElement('summary'),body=document.createElement('pre');
-        summary.textContent='完整登记原文';
-        body.className='tw-injection';body.textContent=text;
-        details.open=!evidence.length;details.append(summary,body);
-        section.append(details);box.replaceChildren(section);
     }
     function records(groups,rows,byId,toggle,recheck,retry,evidence=()=>undefined) {
         showSection();
@@ -270,15 +320,15 @@ export function drawer(anchor) {
             if (n.key && n.text) {
                 const card=document.createElement('details'), summary=document.createElement('summary'), body=document.createElement('p');
                 card.dataset.note='card-'+n.key;card.open=opened.has(card.dataset.note);
-                summary.textContent=n.label;body.className='tw-card-setting';body.textContent=n.text;
+                summary.textContent=t(n.label);body.className='tw-card-setting';body.textContent=n.text;
                 card.append(summary,body);section.append(card);return;
             }
             if (n.failed) {
                 const owner=rows(n.id);
                 if (!owner) return;
                 const block=document.createElement('article'), title=document.createElement('strong'), reason=document.createElement('p'), button=document.createElement('button');
-                title.textContent='第 '+(owner.index+1)+' 楼 · 记事失败';reason.textContent=n.failed;
-                button.type='button';button.textContent='重试本楼记事';button.onclick=()=>retry(n.id);
+                title.textContent=t('第 {n} 楼',{n:owner.index})+' · '+t('记事失败');reason.textContent=uiStatus(locale,n.failed);
+                button.type='button';button.textContent=t('重试本楼记事');button.onclick=()=>retry(n.id);
                 block.append(title,reason,button);section.append(block);return;
             }
             const source=rows(n.source);
@@ -286,67 +336,101 @@ export function drawer(anchor) {
             const detail=document.createElement('details'), summary=document.createElement('summary'), jump=document.createElement('button');
             detail.dataset.note=n.id;detail.open=opened.has(n.id);
             const fact=n.value?.includes(n.subject)?n.value:[n.subject,n.value].filter(Boolean).join(' · ');
-            const lead=document.createElement('span'), meta=document.createElement('small');
+            const lead=document.createElement('span'), meta=document.createElement('small'), floor=document.createElement('span');
+            summary.className='tw-index-line';
+            lead.className='tw-index-fact';
+            meta.className='tw-index-meta';
+            floor.className='tw-index-floor';
+            floor.textContent=t('第 {n} 楼',{n:source.index});
             lead.textContent=fact || journalLine(n);
             const history=n.mode==='state' && n.current===false?'历史':n.mode==='end'?'已结束':'';
-            meta.textContent=[n.display||n.kind,el('view').value==='心境' && '第 '+(source.index+1)+' 楼',n.condition,n.target && '对 '+n.target,
-                n.knowledge==='猜测' || n.knowledge==='说者声称'?n.knowledge:'',history].filter(Boolean).join(' · ');
-            summary.append(lead,meta);
-            jump.type='button'; jump.textContent='第 '+(source.index+1)+' 楼';
+            meta.textContent=[t(n.display||n.kind),n.topic,t(n.stageBefore),t(n.phase),n.condition,
+                n.remaining && t('余项 {value}',{value:n.remaining}),n.pendingChange && t('待答提议「{value}」',{value:n.pendingChange.quote}),
+                n.target && t('对 {value}',{value:n.target}),['猜测','说者声称'].includes(n.knowledge)?t(n.knowledge):'',t(history)].filter(Boolean).join(' · ');
+            const route=n.spatial;
+            if (route?.type==='route' && route.from && route.to) {
+                meta.textContent+=' · '+route.from+(route.way==='both'?' ↔ ':' → ')+route.to+
+                    (route.direction?' · '+route.direction:'');
+            }
+            summary.append(lead,floor);
+            if (meta.textContent) summary.append(meta);
+            jump.type='button'; jump.textContent=floor.textContent;
             jump.onclick=() => locate(source.index);
             const change=document.createElement('button'); change.type='button';
-            change.textContent=n.withdrawn?'恢复判断':'撤回判断'; change.onclick=()=>toggle(n);
-            if(n.withdrawn) lead.prepend('已撤回 · ');
+            change.textContent=t(n.withdrawn?'恢复判断':'撤回判断'); change.onclick=()=>toggle(n);
+            if(n.withdrawn) lead.prepend(t('已撤回')+' · ');
             const origin=document.createElement('p');
-            origin.textContent=[n.knowledge,evidenceDescription(n),n.matter,n.permission].filter(Boolean).join(' · ')+'　楼作者 '+source.name+(n.speaker?' · 实际说者 '+n.speaker:'')+
-                (n.audienceStatus==='未明'?' · 听者未明':'')+' · '+(el('view').value==='维护'?(n.known.length?'登记知情 '+n.known.join('、'):'知情未明'):'当前知情视角 '+el('viewer').value);
+            origin.textContent=[t(n.knowledge),t(evidenceDescription(n)),n.matter,n.permission,
+                t('楼作者 {name}',{name:source.name}),n.speaker && t('实际说者 {name}',{name:n.speaker}),
+                n.audienceStatus==='未明' && t('听者未明'),el('view').value==='维护'?
+                (n.known.length?t('登记知情 {name}',{name:n.known.join(locale==='en'?', ':'、')}):t('知情未明')):
+                    t('当前知情视角 {name}',{name:el('viewer').value}),
+                n.expression && t('当时的表达「{value}」',{value:n.expression})].filter(Boolean).join(' · ');
             const quote=document.createElement('blockquote');quote.textContent=n.quote;
-            if (n.expression) origin.textContent+=' · 当时的表达「'+n.expression+'」';
-            detail.append(summary,origin,quote,jump,change);
+            detail.append(summary,origin,quote,jump);
+            if (!n.sceneOnly) detail.append(change);
             const floors=new Set([source.index]);
-            for (const id of [n.revises,...(n.dependsOn||[])]) {
+            for (const id of [n.pendingChange?.id,n.linkedTo,n.revises,...(n.dependsOn||[])].filter(Boolean)) {
                 const related=evidence(id), row=related && rows(related.source);
                 if (!row || floors.has(row.index)) continue;
                 floors.add(row.index);
                 const button=document.createElement('button');
-                button.type='button';button.textContent='相关依据 · 第 '+(row.index+1)+' 楼';
+                button.type='button';button.textContent=t('相关依据 · 第 {n} 楼',{n:row.index});
                 button.onclick=()=>locate(row.index);detail.append(button);
             }
             if (n.display==='待核依据') {
-                const repair=document.createElement('button');repair.type='button';repair.textContent='重新核证本轮';
+                const repair=document.createElement('button');repair.type='button';repair.textContent=t('重新核证本轮');
                 repair.onclick=()=>recheck(n);detail.append(repair);
             }
             section.append(detail);
         }
         for (const {title,items} of groups) {
-            const section=title?document.createElement('section'):box;
-            if (title) {section.dataset.group=title;const heading=document.createElement('h2');heading.textContent=title;section.append(heading);box.append(section);}
+            const fold=title==='远期约定';
+            const section=title?document.createElement(fold?'details':'section'):box;
+            if (title) {
+                section.dataset.group=title;
+                if (fold) {section.dataset.note='group-'+title;section.open=opened.has(section.dataset.note);}
+                const heading=document.createElement(fold?'summary':'h2');
+                heading.textContent=fold?t(title)+' · '+items.length:t(title);section.append(heading);box.append(section);
+            }
             for (const item of items) appendRecord(item,section);
         }
-        if (!box.childNodes.length) box.textContent=el('view').value==='维护'?'此页暂无记事任务。':'当前视角在这一栏还没有可核实的记录。';
+        if (!box.childNodes.length) box.textContent=t(el('view').value==='维护'?'此页暂无记事任务。':'当前视角在这一栏还没有可核实的记录。');
         scroller.scrollTop=scroll;
     }
-    function timings(calls) {
-        const detail=el('timing');
-        detail.hidden=!calls.length;
-        if (!calls.length) detail.open=false;
-        detail.querySelector('summary').textContent='本批调用 · '+calls.length+' 次';
-        detail.querySelector('ol').replaceChildren(...calls.map(call=>{
-            const item=document.createElement('li');
-            item.textContent=call.phase+' · '+(call.duration||'等待返回');
-            return item;
+    function timings(calls,summary) {
+        // A language switch only needs display metrics. Do not keep the
+        // candidate material or generation snapshot after its batch ends.
+        lastTiming=[calls,summary && {availableMs:summary.availableMs,elapsedMs:summary.elapsedMs,
+            status:summary.status,stages:summary.stages}];
+        const detail=el('timing'), receipt=el('batch-receipt');
+        receipt.replaceChildren();
+        for (const [label,value] of [
+            ['首条候选可用',summary?.availableMs==null?'—':duration(summary.availableMs)],
+            ['整批耗时',summary?.elapsedMs==null?'—':duration(summary.elapsedMs)],
+            ['补写次数',summary?calls.filter(c=>c.phase==='补写').length:'—'],
+            ['状态',summary?.status||'尚未生成']
+        ]) {
+            const term=document.createElement('dt'), description=document.createElement('dd');
+            term.textContent=t(label);description.textContent=uiStatus(locale,String(value));receipt.append(term,description);
+        }
+        const lines=summary?Object.entries(summary.stages).map(([name,ms])=>name+' · '+duration(ms)):[];
+        if (summary) lines.push('本批 '+calls.length+' 次模型请求 · '+usageText(calls.map(c=>c.usage)));
+        for (const call of calls) lines.push(call.phase+' · '+(call.duration||'等待返回')+' · '+usageText([call.usage]));
+        detail.querySelector('ol').replaceChildren(...lines.map(line=>{
+            const li=document.createElement('li');li.textContent=uiStatus(locale,line);return li;
         }));
     }
     function leaveMemory() {
         backState=null;
         if (memory.open) memory.close();
-        closeCue();if (settingsPage.open) settingsPage.close();
+        closeCue();if (settingsPage.open) settingsPage.close();if (fullPage.open) fullPage.close();
     }
     function dispose() {
-        composerObserver.disconnect();themeObserver.disconnect();
+        composerObserver.disconnect();themeObserver.disconnect();localeObserver.disconnect();
         window.visualViewport?.removeEventListener('resize',size);
         window.visualViewport?.removeEventListener('scroll',size);
-        window.removeEventListener('resize',size);memory.remove();cuePage.remove();settingsPage.remove();
+        window.removeEventListener('resize',size);memory.remove();cuePage.remove();settingsPage.remove();fullPage.remove();
     }
-    return {root,el,cards,records,resetNavigation,injection,timings,people,selectPeople,afterPick,revealCards,setSendBusy,leaveMemory,closeCue,dispose};
+    return {root,el,language,t,status:value=>uiStatus(locale,value),cards,records,resetNavigation,timings,people,selectPeople,afterPick,setSendBusy,leaveMemory,closeCue,dispose};
 }
