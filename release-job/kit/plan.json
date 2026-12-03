@@ -1,0 +1,53 @@
+{
+  "original_published_at": "2026-12-02T14:17:47Z",
+  "protected_refs": {
+    "1.0": {
+      "commit": "d0a6f1889f48a2cf3b964420341397ea1014fa62",
+      "ref": "d0a6f1889f48a2cf3b964420341397ea1014fa62"
+    },
+    "v1.1.0": {
+      "commit": "1118678e010804b7f1079e0fe0d025d295546b5b",
+      "ref": "1118678e010804b7f1079e0fe0d025d295546b5b"
+    }
+  },
+  "releases": {
+    "v1.1": {
+      "assets": {
+        "SHA256.txt": "1113eca02a1e1e3a4650018c8b5f8a49c1e0ad78113492dd2be076e28908a15d",
+        "Storyleaf-1.1-android.zip": "49a1a2291b653ed162765d0e16b35d59a19a10b024974f1398ee9228edb42c58",
+        "Storyleaf-1.1-desktop.zip": "49a1a2291b653ed162765d0e16b35d59a19a10b024974f1398ee9228edb42c58",
+        "Storyleaf-1.1-source.zip": "40b0be0b587dc0179d28d4d3a78c18fcf75fbe75ab8966d58c19f04199b22055"
+      },
+      "body_sha256": "d68aafbc7bc5175fbd9e59e943c60537b83e690a696766d7344411cb65e07b9a",
+      "commit": "5506accfcdcb2c1418a1e3d1eaccaa2ccc7d5bae",
+      "title": "叙笺 · Storyleaf v1.1",
+      "tree": "cf6b887d3228e29c26f942a2409827070b0833fd"
+    },
+    "v1.1.0": {
+      "assets": {
+        "SHA256.txt": "1cb2d348d6d52594dfb888174db43f1d28d308cba0a0e29ae6d702dad01b2470",
+        "Storyleaf-1.1.0-android.zip": "e91723d18fc79a4f5e36aad801e1430bb797b27f432bfb7abbb526bcd53ecce6",
+        "Storyleaf-1.1.0-desktop.zip": "e91723d18fc79a4f5e36aad801e1430bb797b27f432bfb7abbb526bcd53ecce6",
+        "Storyleaf-1.1.0-source.zip": "e32c0c4fba763b8a3badb496fbcbaffbcf39a9e2cc23d59eb210de531a62881c"
+      },
+      "body_sha256": "e0c77dd7fd2687c5929deb46e47b264427ac00b13de65b6f30ec24a5b0df8e86",
+      "commit": "1118678e010804b7f1079e0fe0d025d295546b5b",
+      "title": "叙笺 · Storyleaf v1.1.0",
+      "tree": "f20755c796d71d953260127d734f49271d2398e0"
+    },
+    "v1.2": {
+      "assets": {
+        "SHA256.txt": "d688657ec1d1e550c1bc223f909169d2e24d629b76d7504a5873f7afca2d637d",
+        "Storyleaf-1.2-android.zip": "a5e2b9ce0b5ea97cbb01b921e55e84aa8bd44372ed87e0fd47fba6c83f984b98",
+        "Storyleaf-1.2-desktop.zip": "a5e2b9ce0b5ea97cbb01b921e55e84aa8bd44372ed87e0fd47fba6c83f984b98",
+        "Storyleaf-1.2-source.zip": "1391d9bf991ceb2611e2f364851ac363cc08afd331a17cb9375f6153501362d1"
+      },
+      "body_sha256": "5009816ca1d2a3a60d316988116b4262a21eb6d700bcce9a1830f15eea85a00c",
+      "commit": "c08897832137eae66fbd5ee8d857e1f7bd760e6c",
+      "title": "叙笺 · Storyleaf v1.2",
+      "tree": "364891b3270ee3315c7f2656497719eb2e67df69"
+    }
+  },
+  "repository": "wu702/Storyleaf",
+  "schema": 1
+}

@@ -1,0 +1,3 @@
+a5e2b9ce0b5ea97cbb01b921e55e84aa8bd44372ed87e0fd47fba6c83f984b98  Storyleaf-1.2-android.zip
+a5e2b9ce0b5ea97cbb01b921e55e84aa8bd44372ed87e0fd47fba6c83f984b98  Storyleaf-1.2-desktop.zip
+1391d9bf991ceb2611e2f364851ac363cc08afd331a17cb9375f6153501362d1  Storyleaf-1.2-source.zip

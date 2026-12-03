@@ -1,0 +1,29 @@
+{
+  "base": "d446cdef704855e1ccad8b4d78cf0c5a8b2a2772",
+  "bundles": {
+    "v1.1": {
+      "commit": "5506accfcdcb2c1418a1e3d1eaccaa2ccc7d5bae",
+      "export": "refs/heads/review-legacy",
+      "parent": "d446cdef704855e1ccad8b4d78cf0c5a8b2a2772",
+      "sha256": "f84af6af6ebbe75654f71e6570101364a375965b45f9fb5b416ac2564406c4a3",
+      "tree": "cf6b887d3228e29c26f942a2409827070b0833fd"
+    },
+    "v1.2": {
+      "commit": "c08897832137eae66fbd5ee8d857e1f7bd760e6c",
+      "export": "refs/heads/review-new",
+      "parent": "5506accfcdcb2c1418a1e3d1eaccaa2ccc7d5bae",
+      "sha256": "b697439adda67806fccbf78959a381b8a88cbd02179304fa49f847c73cc691ec",
+      "tree": "364891b3270ee3315c7f2656497719eb2e67df69"
+    }
+  },
+  "plan_sha256": "df93c58f096f937664c65f3cded101413e79119919241f7652892710bf406d92",
+  "repository": "wu702/Storyleaf",
+  "schema": 1,
+  "scripts": {
+    "github_release.py": "8b5a9b44ea0e633f1a4cdc71a54946966fc51e09a9a6e5854f38c2810c13ebd6",
+    "handoff.py": "bc9f94ea7d27ea6855367b2c0cec6dd91c58ff42ca9812b26507478dc14f8869",
+    "publish.py": "8667bcc48e101cfb9876efc7b00c538d0c44c25bc61ca68bae7d9e98ae8295eb",
+    "release_kit.py": "391517f05d89aa9a0a236c766bf7956d5e686a21a92341aadbe419cece038abd",
+    "release_steps.py": "8fd47f3bde5ba267372bf328eb9133b146a8a56a1dd3db392896958cf1de7dab"
+  }
+}
