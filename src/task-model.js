@@ -1,4 +1,5 @@
 import * as completion from '/scripts/openai.js';
+import {taskApiConnection,requestCustomCompletion} from './custom-api.js';
 import {yaml} from '/lib.js';
 import {confirmProxy} from './native-batch.js';
 import {applyTaskTransport,clearTaskStops} from './preset-scope.js';
@@ -8,11 +9,18 @@ import {parseModelReply,requestJSON} from './model.js';
 // background extractor can outlive the click which starts a new story.
 // Build its request on a private copy, as the candidate assembler does.
 export async function requestTaskJSON(c,system,data,budget,onUsage,signal) {
+    const custom=taskApiConnection(c);
+    const messages=[{role:'system',content:system},{role:'user',content:JSON.stringify(data)}];
+    if (custom) {
+        let reply;
+        try {reply=await requestCustomCompletion(c,custom,messages,budget,signal);}
+        finally {onUsage?.(reply?.usage);}
+        return parseModelReply(c,reply);
+    }
     if (c.mainApi!=='openai') return requestJSON(c,system,data,budget,onUsage);
     const settings=structuredClone(c.chatCompletionSettings);
     Object.assign(settings,{stream_openai:false,n:1,function_calling:false,enable_web_search:false,request_images:false,openai_max_tokens:budget});
     const scoped=applyTaskTransport(settings,yaml);
-    const messages=[{role:'system',content:system},{role:'user',content:JSON.stringify(data)}];
     const {generate_data:dto}=await completion.createGenerationParameters(scoped,completion.getChatCompletionModel(scoped),'quiet',messages,
         {agentMode:false,allowToolCalls:false});
     clearTaskStops(dto);

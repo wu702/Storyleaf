@@ -1,7 +1,9 @@
 import {readerText} from './author.js';
 import {outsideSpeech} from './context.js';
 import {spokenInput} from './attribution.js';
-export function languageGuide(rows=[],task='candidate',viewer='') {
+import {taskLanguage} from './task-language.js';
+export {taskLanguage};
+export function languageGuide(rows=[],task='candidate',viewer='',instructionLanguage='zh') {
     // Even a first greeting without a verified memory can supply writing-system
     // hints. Keep the contents of a private opening out of the player's prompt.
     const recent=rows.slice(-6).filter(r=>!r.user||!r.generated).map(r=>({...r,text:spokenInput(r.text||'',r.name||'原作者',viewer)}));
@@ -23,6 +25,10 @@ export function languageGuide(rows=[],task='candidate',viewer='') {
         ['荷兰语',['een','het','van']],['葡萄牙语',['uma','com','não']]];
     const languages=cues.filter(([,words])=>words.filter(w=>examples.includes(w)).length>=2);
     const language=hints.length===1 && hints[0]==='拉丁字母' && languages.length===1?languages[0][0]:'';
+    if (instructionLanguage==='en') {
+        const narrative = language==='英语'?'Use English for narration and option titles.':'Follow the language of the existing narration.';
+        return narrative+' Keep each speaker’s established dialogue language and the user’s explicit language request. Keep quotations in the original language.';
+    }
     if (task==='body') {
         return (language?'旁白沿用'+language+'。':'旁白沿用原文。')+
             '对白随说者的语言设定和本轮要求。';

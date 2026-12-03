@@ -3,7 +3,7 @@
 const start='[叙笺作者私密]';
 const end='[/叙笺作者私密]';
 
-export function readerText(value) {
+export function atlasSourceText(value) {
     if (typeof value!=='string' || !value.includes(start)) return value;
     let visible='',offset=0,depth=0;
     while (offset<value.length) {
@@ -24,12 +24,55 @@ export function readerText(value) {
     return visible;
 }
 
-export function readerMessages(messages) {
+const referenceMarker=/\[(\/?)(叙笺参考地图|Storyleaf reference map)\]/giu;
+export function referenceMapSections(value) {
+    if(typeof value!=='string' || !value.includes('[')) return [];
+    const sections=[];let start=0,body=0,depth=0;
+    for(const token of value.matchAll(referenceMarker)) {
+        if(!token[1]) {
+            if(!depth){start=token.index;body=start+token[0].length;}
+            depth++;
+        } else if(depth && --depth===0) sections.push({start,body,endBody:token.index,end:token.index+token[0].length});
+    }
+    if(depth) sections.push({start,body,endBody:value.length,end:value.length});
+    return sections;
+}
+export function readerText(value) {
+    const text=atlasSourceText(value),sections=referenceMapSections(text);
+    if(!sections.length) return text;
+    let clean='',at=0;
+    for(const s of sections){clean+=text.slice(at,s.start);at=s.end;}
+    return clean+text.slice(at);
+}
+export function writingCardFields(fields={}) {
+    return Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,typeof v==='string'?readerText(v):v]));
+}
+
+export function readerMessages(messages,fields) {
+    // The end of an unclosed author section is its field boundary. A native
+    // preset may join several fields into one message before invoking us.
+    const tagged=Object.values(fields||{}).filter(v=>referenceMapSections(v).length)
+        .sort((a,b)=>b.length-a.length).map(v=>[v,readerText(v)]);
+    const fieldText=value=>tagged.reduce((text,[original,visible])=>text.replaceAll(original,()=>visible),value);
     return messages.map(message=>{
-        if (typeof message.content==='string') return {...message,content:readerText(message.content)};
+        if (typeof message.content==='string') return {...message,content:readerText(fieldText(message.content))};
         if (!Array.isArray(message.content)) return message;
-        return {...message,content:message.content.map(part=>
-            typeof part.text==='string'?{...part,text:readerText(part.text)}:part)};
+        // A provider may partition one textual field into multiple content
+        // parts. Carry the matching block across text parts, retaining images.
+        const parts=message.content.map(p=>typeof p?.text==='string'?{...p,text:fieldText(p.text)}:p);
+        const pieces=parts.filter(p=>typeof p?.text==='string');
+        const joined=pieces.map(p=>p.text).join(''),sections=referenceMapSections(joined);
+        let offset=0;
+        return {...message,content:parts.map(part=>{
+            if(typeof part?.text!=='string') return part;
+            const begin=offset;offset+=part.text.length;
+            let cursor=begin,kept='';
+            for(const s of sections) {
+                if(s.end<=begin || s.start>=offset) continue;
+                kept+=joined.slice(cursor,Math.max(cursor,s.start));cursor=Math.min(offset,s.end);
+            }
+            return {...part,text:readerText(kept+joined.slice(cursor,offset))};
+        })};
     });
 }
 

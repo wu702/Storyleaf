@@ -1,7 +1,8 @@
 import {witnessedTransfers} from './transfer.js';
-import {literalSpeech,ownTurnUtterance,playerDeclaration,delegatedSpeaker,sourceAllows,spokenInput} from './attribution.js';
+import {literalSpeech,ownTurnUtterance,playerDeclaration,delegatedSpeaker,sourceAllows,spokenInput,remoteSpeech} from './attribution.js';
 import {readerText} from './author.js';
 import {observedPlaces} from './spatial-observations.js';
+import {evidenceRelation} from './evidence-query.js';
 
 // Keep the answered pair when the player has already sent the next question.
 export function exchangeRows(rows,before=Infinity) {
@@ -21,6 +22,7 @@ export const firstMeeting=text=>/开场|最初|起初|一开始|初见|初次见
 // Only a literal, present opening description can be isolated without a
 // reader. Do not apply the stage shortcut to a remembered/hypothetical room.
 const openingFeature=/^(?:(?:候车室|渡口|码头|大厅|院子|车站|石廊|庭院|走廊|车厢|门厅|客厅|屋子|房间|城堡|旅馆|教室|厨房|客栈)的)?(?:木|铁|石|铜|玻璃|侧|正|大|后|前)?(?:门|窗)(?:敞开着|敞开|开着|敞着|关着|紧闭着|紧闭)[。.!！]$/u;
+const englishOpening=/^(?:The|A|An) (?:[\p{L}’'-]+ ){0,4}(?:door|gate|window) (?:was|is|stood|stands|remained|remains) (?:wide |firmly |tightly )?(?:open|shut|closed|locked|unlocked)[.!]$/iu;
 const shortQuestion=/^[^“”「」『』"'<>【】\[\]（）()。；：:\n？！?!]{1,50}[？?]$/u;
 const thirdParty=/心里|心想|默念|暗想|未说|心底|独自|悄悄|私下|转述|听说|据说|耳语|写道|告诉|(?:他|她|他们|她们|有人|别人|[\p{Script=Han}]{1,8}(?:对|向)[\p{Script=Han}]{1,8})(?:说|问|想|答)/u;
 const quotedLine=/^(?:“([^“”]+)”|「([^「」]+)」|"([^"]+)")$/u;
@@ -31,22 +33,30 @@ export function localScene(rows,row,viewer,player,character,submittedTo) {
     const text=row.text.replace(aside,'').trim();
     if (!text) return [];
     const head={floor:row.index,author:row.name,mode:'event',knowledge:'直接见闻'};
+    const radio=remoteSpeech(row).filter(n=>[n.speaker,n.target].includes(viewer) && sourceAllows(row,viewer,n.start,n.quote.length));
+    if (radio.length) return radio.map(n=>({...head,...n,kind:'发言',subject:n.speaker,whole:true,knowledge:'说者声称'}));
+    const physical=[];
     if (!row.user && row.index===0) {
         const first=/^[^。.!！?？\n]+[。.!！]/u.exec(row.text)?.[0];
-        if (first && openingFeature.test(first) && sourceAllows(row,viewer,0,first.length)) {
-            return [{...head,kind:'地点',subject:'开场',statement:first,quote:first,start:0}];
+        if (first && (openingFeature.test(first)||englishOpening.test(first)) && sourceAllows(row,viewer,0,first.length)) {
+            physical.push({...head,kind:'地点',subject:'开场',statement:first,quote:first,start:0});
         }
     }
+    const transfers=witnessedTransfers([row],[],[player,character]).filter(n=>n.known.includes(viewer) &&
+        sourceAllows(row,viewer,n.quoteStart,n.quote.length));
+    // Preserve each witnessed handoff for historical questions. Only the last
+    // one for an item represents its current holder on this floor.
+    const lastByItem=new Map(transfers.map(n=>[n.subject,n]));
+    const acts=transfers.map(n=>({...head,...n,start:n.quoteStart,item:n.subject,
+        ...(lastByItem.get(n.subject)===n?{}:{kind:'行动',mode:'event',previousTransfer:true}),
+        statement:n.subject+'现由'+n.holder+'持有。本楼'+n.giver+'已交到'+n.holder+'手里。'}));
     if (row.user) {
         const declared=playerDeclaration(row,submittedTo);
         const expressed=declared?.known.includes(viewer)?[{...head,kind:'发言',subject:row.name,speaker:row.name,
             target:declared.target,start:declared.quoteStart,quote:declared.quote,whole:true,impact:declared.impact,knowledge:declared.knowledge}]:[];
-        const transfers=witnessedTransfers([row],[],[player,character]).filter(n=>n.known.includes(viewer) &&
-            sourceAllows(row,viewer,n.quoteStart,n.quote.length));
-        const lastByItem=new Map(transfers.sort((a,b)=>a.quoteStart-b.quoteStart).map(n=>[n.subject,n]));
-        if (lastByItem.size || expressed.length) return [...expressed,...[...lastByItem.values()].map(n=>({...head,...n,start:n.quoteStart,item:n.subject,
-            statement:n.subject+'现由'+n.holder+'持有。本楼'+n.giver+'已交到'+n.holder+'手里。'}))];
+        if (acts.length || expressed.length) return [...expressed,...acts.filter(n=>!n.previousTransfer)];
     }
+    if(acts.length || physical.length) return [...physical,...acts.filter(n=>!n.previousTransfer)];
     if (!row.user && row.index===0 && stage.test(text)) {
         return [{...head,kind:'地点',subject:'开场',statement:text,quote:text,start:row.text.indexOf(text)}];
     }
@@ -75,8 +85,11 @@ export function recallRows(rows,before,question='',viewer) {
     const last=rows.findLast(r=>r.index<before && r.user);
     const input=last && (viewer?spokenInput(last.text,last.name,viewer):last.text);
     const query=[question,input].filter(Boolean).join(' ');
-    const floors=new Set([...query.matchAll(/第\s*(\d{1,7})\s*楼/gu)].map(m=>Number(m[1])));
-    if (firstMeeting(query)) floors.add(0);
+    const floors=new Set([...query.matchAll(/第\s*(\d{1,7})\s*楼|\b(?:floor|message|turn)\s*#?(\d{1,7})\b/giu)].map(m=>Number(m[1]||m[2])));
+    if (firstMeeting(query)) {
+        floors.add(0);
+        if (evidenceRelation(query)==='recipient') for(const row of rows.slice(0,3)) floors.add(row.index);
+    }
     return floors.size?rows.filter(r=>r.index<before && floors.has(r.index)).slice(0,4):[];
 }
 export function materialRows(rows,before,question,viewer) {
@@ -90,13 +103,14 @@ export function immediateScene(s,viewer,player,character,before=Infinity,questio
         const notes=s.notesAt?.(row)??rows.flatMap(owner=>s.records[owner.id]?.notes||[]).filter(n=>n.source===row.id);
         const local=localScene([s.previousRow?.(row),row].filter(Boolean),row,viewer,player,character,s.submittedTo?.(row));
         const extra=s.sceneNotes?.(row,viewer,before)||[];
-        const moved=observedPlaces(row,[player,character],s.previousRow?.(row)).filter(n=>n.known.includes(viewer)).map(n=>({
+        const spatial=s.spatialAt?.(row,viewer,before)??observedPlaces(row,[player,character],s.previousRow?.(row)).filter(n=>n.known.includes(viewer));
+        const moved=spatial.map(({id,...n})=>({
             floor:row.index,author:row.name,...n,start:n.quoteStart,statement:n.value}));
         for(const item of [...moved,...local,...extra]) {
             const overlaps=notes.filter(n=>!Number.isInteger(n.quoteStart) ||
                 (item.start<n.quoteStart+n.quote.length && n.quoteStart<item.start+item.quote.length));
             if (overlaps.some(n=>!s.visible(n.id,viewer,before))) continue;
-            if (!sourceAllows(row,viewer,item.start,item.quote.length)) continue;
+            if (!sourceAllows(row,viewer,item.start,item.quote.length) || s.sceneAllows?.(row,viewer,item.start,item.quote.length,before)===false) continue;
             if (!items.some(r=>r.floor===item.floor && r.start===item.start && r.quote===item.quote &&
                 (!item.spatial || (r.subject===item.subject && r.spatial?.type===item.spatial.type)))) {
                 items.push(item.holder && item.floor!==latest?{...item,kind:'行动',mode:'event',

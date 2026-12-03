@@ -89,8 +89,26 @@ test('two bodies with one decision, category miss, leak and veto are separately 
     assert.throws(()=>reviewed(cards,{decisions:[]}));
 });
 for (const category of Object.keys(genres)) test('candidate request and review carry category '+category,async()=>{
-    const payloads=[],ask=async(_,data)=>{payloads.push(data);return payloads.length===1?{cards:[{title:'等',body:'等一下。'}]}:{decisions:[{id:1,verdict:'保留',basis:'新选择',quote:'等一下'}]};};
-    const result=await candidates(ask,{player:'阿遥'},{category,pov:'third',direction:'只限这段'},()=>{});
+    const samples={
+        context:{body:'阿遥停下脚步。'},
+        director:{body:'阿遥请对方等一等。'},
+        twist:{body:'阿遥翻转双面车票，露出回程印记。“这一程已经有座，下船时再决定怎么回。”',
+            proof:{expected:'要留下等下一班',turn:'露出回程印记',result:'下船时再决定怎么回'}},
+        character:{body:'对讲机传来值班船长的报到声，阿遥按下通话键向船长问好。',
+            proof:{contact:'值班船长',entry:'对讲机传来值班船长的报到声'}},
+        explicit:{body:'“今晚我想和你做爱，你愿意吗？”',proof:{intent:'今晚我想和你做爱'}},
+    };
+    const {body,proof}=samples[category],payloads=[];
+    const ask=async(_,data)=>{
+        payloads.push(data);
+        if (!data.cards) return {cards:[{plan:data.actionPlans[0].id,title:'决定',body}]};
+        return {decisions:[{id:1,verdict:'保留',basis:'新选择',quote:body,action:'当场作出选择',effect:'对方可以回应',categoryEvidence:proof}]};
+    };
+    const seed=category==='twist'?'双面车票上印着回程的座号。大家以为阿遥要留下等下一班。':
+        category==='character'?'值班室的对讲机能呼叫船长。':'两人站在值班室门口。';
+    const result=await candidates(ask,{player:'阿遥',character:'小景',
+        latestExchange:[{floor:2,kind:'行动',author:'阿遥',subject:'阿遥',statement:seed}]},
+        {category,pov:'third',direction:'只限这段'},()=>{});
     assert.equal(result.keep.length,1);assert.equal(payloads[0].category,payloads[1].category);
     assert.ok(payloads.every(p=>p.perspective===povInstruction('third') && p.request==='只限这段'));
 });

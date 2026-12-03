@@ -1,3 +1,5 @@
+import {createMapBoard} from './map-board.js';
+import {overviewRows,uniqueNotes} from './map-projection.js';
 import {uiLocale,uiText,uiStatus} from './i18n.js';
 import {categories} from './genres.js';
 import {duration,usageText} from './metrics.js';
@@ -32,7 +34,7 @@ export function drawer(anchor) {
     memory.id='tw-memory'; memory.setAttribute('aria-labelledby','tw-memory-title');
     root.id='tw-drawer'; root.hidden=true;
     root.innerHTML = `
-        <summary class="tw-heading"><span class="tw-toggle"><i class="fa-solid fa-book-open" aria-hidden="true"></i><strong>叙笺</strong><span id="tw-toggle-label">拟回复</span></span><button id="tw-cue-entry" aria-haspopup="dialog" aria-controls="tw-cue">正文提示</button><button id="tw-memory-entry" aria-haspopup="dialog" aria-controls="tw-memory" aria-label="现场与记忆">记忆</button></summary>
+        <summary class="tw-heading"><span class="tw-toggle"><i class="fa-solid fa-book-open" aria-hidden="true"></i><strong>叙笺</strong><span id="tw-toggle-label">拟回复</span></span><button id="tw-cue-entry" aria-haspopup="dialog" aria-controls="tw-cue">正文提示</button><button id="tw-map-entry" aria-haspopup="dialog" aria-controls="tw-memory">地图</button><button id="tw-memory-entry" aria-haspopup="dialog" aria-controls="tw-memory" aria-label="现场与记忆">记忆</button></summary>
         <div class="tw-sheet">
             <header class="tw-drawer-title"><h2 id="tw-player-heading">为玩家拟回复</h2><button id="tw-settings-entry" aria-haspopup="dialog" aria-controls="tw-settings">设置</button></header>
             <p id="tw-pov-note" class="tw-field-help"></p>
@@ -40,6 +42,7 @@ export function drawer(anchor) {
                 <details id="tw-brief"><summary id="tw-brief-label">本批要求</summary>
                     <label>候选方向<select id="tw-category" aria-label="候选方向"></select></label>
                     <label>玩家旁白<select id="tw-pov" aria-label="本线玩家旁白人称"><option value="follow">跟随原文</option><option value="first">第一人称</option><option value="second">第二人称</option><option value="third">第三人称</option><option value="omit">省略主语</option></select></label>
+                    <label>如何称呼对方<select id="tw-player-address" aria-label="本线玩家对另一角色的称呼"><option value="auto">跟随原文</option><option value="you">对方用“你”</option><option value="third">对方用姓名或第三人称</option></select></label>
                     <p id="tw-direction-help" class="tw-field-help" hidden>写下想推进的事。候选供玩家选择；正文提示由角色在指定的回复中使用。</p>
                     <textarea id="tw-direction" aria-describedby="tw-direction-help" rows="2" placeholder="例如用第三人称，接着问下一班" aria-label="本批要求或导演意图"></textarea>
                     <button type="button" id="tw-director-apply" hidden>设为下一条正文提示</button>
@@ -68,8 +71,10 @@ export function drawer(anchor) {
                     <small>候选上限也用于补写。审卡和记事各有独立预算。长期文风适用于本账号的受管单聊，本轮写作要求优先。</small>
                     <button id="tw-pref-save">保存输出与文风</button><span id="tw-pref-status" role="status"></span>
                 </details>
-                <details id="tw-timing" class="tw-advanced"><summary>最近一次运行</summary><div class="tw-run-body">
-                    <dl id="tw-batch-receipt"></dl><p id="tw-story-status"></p><p id="tw-memory-status"></p><ol></ol>
+                <details id="tw-timing" class="tw-advanced"><summary>最近一次运行 <span id="tw-run-brief"></span></summary><div class="tw-run-body">
+                    <dl id="tw-batch-receipt"></dl><p id="tw-story-status"></p><p id="tw-memory-status"></p>
+                    <details id="tw-phase-detail"><summary>阶段与请求明细</summary><ol></ol></details>
+                    <details id="tw-preset-review"><summary>本批使用的预设条款</summary><div id="tw-preset-lines"></div></details>
                 </div></details>
                 <div class="tw-preference-footer"><small>前三项选好即保存。恢复默认会清空自定义上限和文风。</small><button id="tw-pref-reset">恢复默认</button></div><small id="tw-version" hidden></small></div>`;
     fullPage.innerHTML=`<header class="tw-cue-header"><h2 id="tw-full-title"></h2><button id="tw-full-back">返回聊天</button></header>
@@ -95,7 +100,7 @@ export function drawer(anchor) {
                 <button id="tw-maintain" type="button" aria-pressed="false">维护与来源</button>
                 <details id="tw-focus-options"><summary>自定义记忆查看人物</summary><label>默认查看人物<input id="tw-focus" maxlength="80" placeholder="留空查看当前角色的记忆"></label></details>
             </aside>
-            <main class="tw-reading"><header class="tw-reading-heading"><h2 id="tw-view-title"></h2><p id="tw-view-description"></p></header><p id="tw-person-summary" hidden></p><div id="tw-records"></div><div class="tw-actions"><button id="tw-newer">较新页</button><button id="tw-older">较早页</button><button id="tw-save-retry" hidden>重试记事存盘</button></div></main>
+            <main class="tw-reading"><header class="tw-reading-heading"><h2 id="tw-view-title"></h2><p id="tw-view-description"></p></header><p id="tw-person-summary" hidden></p><section id="tw-highlights" aria-label="现场要点" hidden></section><section id="tw-atlas" aria-label="地图" hidden></section><div id="tw-records"></div><div class="tw-actions"><button id="tw-newer">较新页</button><button id="tw-older">较早页</button><button id="tw-save-retry" hidden>重试记事存盘</button></div></main>
         </div></div>`;
     const el = id => id==='memory' ? memory : root.querySelector('#tw-'+id) || memory.querySelector('#tw-'+id) || cuePage.querySelector('#tw-'+id) || settingsPage.querySelector('#tw-'+id) || fullPage.querySelector('#tw-'+id);
     for (const b of [...root.querySelectorAll('button'),...memory.querySelectorAll('button'),...cuePage.querySelectorAll('button'),...settingsPage.querySelectorAll('button'),...fullPage.querySelectorAll('button')]) b.type='button';
@@ -118,7 +123,7 @@ export function drawer(anchor) {
         }
     }
     const groups={'现场':['总览'],'人物':['人物档案','人物关系','心境'],'地点与路线':['地图'],'约定与日程':['日历']};
-    const labels={'总览':'现场','地图':'地点与路线','日历':'约定与日程','维护':'作者记事维护','逐楼':'逐楼','人物知情':'人物知情'};
+    const labels={'总览':'现场','地图':'地图','日历':'约定与日程','维护':'作者记事维护','逐楼':'逐楼','人物知情':'人物知情'};
     const remembered=new Map();
     function openGroup(group,initial) {
         const menu=el('view'),previous=menu.dataset.group;
@@ -136,7 +141,7 @@ export function drawer(anchor) {
     let previousSection='现场';
     for (const label of Object.keys(groups)) {
         const button=document.createElement('button');
-        button.textContent=t(label);button.type='button';button.dataset.group=label;
+        button.textContent=t(label==='地点与路线'?'地图':label);button.type='button';button.dataset.group=label;
         button.onclick=()=>{previousSection=label;openGroup(label);el('view').dispatchEvent(new Event('change'));};
         el('sections').append(button);
     }
@@ -156,7 +161,7 @@ export function drawer(anchor) {
         }
         el('category').replaceChildren(...Object.entries(categories).map(([id,key])=>new Option(t(key),id)));
         el('category').value=category||'context';
-        for(const button of el('sections').children) button.textContent=t(button.dataset.group);
+        for(const button of el('sections').children) button.textContent=t(button.dataset.group==='地点与路线'?'地图':button.dataset.group);
         openGroup(el('view').dataset.group||'现场',el('view').value);
         el('toggle-label').textContent=t(root.open?'收起候选':'拟回复');
         for (const b of el('cards').querySelectorAll('[data-action]')) b.textContent=t(b.dataset.action==='full'?'全文':'放入输入框');
@@ -201,21 +206,28 @@ export function drawer(anchor) {
     cuePage.addEventListener('close',()=>{if (!root.hidden && root.isConnected && document.activeElement===document.body) el('cue-entry').focus({preventScroll:true});});
     let backState;
     const entry=el('memory-entry'), back=el('back');
-    entry.onclick=event=>{
+    function openMemory(event){
         event.preventDefault();
         event.stopPropagation();
         if (memory.open) return;
         const chat=document.getElementById('chat');
-        backState={chat,scroll:chat?.scrollTop,panel:root.scrollTop};
+        backState={chat,scroll:chat?.scrollTop,panel:root.scrollTop,trigger:event.currentTarget};
         memory.showModal();back.focus({preventScroll:true});
         memory.dispatchEvent(new Event('storyleaf-page'));
     };
+    entry.onclick=openMemory;
+    el('map-entry').onclick=event=>{
+        previousSection='地点与路线';openGroup(previousSection,'地图');
+        el('view').dispatchEvent(new Event('change'));openMemory(event);
+    };
     back.onclick=()=>memory.close();
     memory.addEventListener('close',()=>{
-        if (!backState) return;
-        const {chat,scroll,panel}=backState;backState=null;
+        // A close event is queued. Another shortcut may have reopened this dialog already.
+        if (memory.open || !backState) return;
+        atlasPanel.hide();
+        const {chat,scroll,panel,trigger}=backState;backState=null;
         if (root.hidden || !root.isConnected) return;
-        entry.focus({preventScroll:true});root.scrollTop=panel;
+        (trigger||entry).focus({preventScroll:true});root.scrollTop=panel;
         if (chat?.isConnected) chat.scrollTop=scroll;
     });
     // Match the host's readable foreground. Keep the journal surface opaque
@@ -309,13 +321,34 @@ export function drawer(anchor) {
         el('view-title').textContent=t(name);
         memory.dataset.view=view;
     }
-    function records(groups,rows,byId,toggle,recheck,retry,evidence=()=>undefined) {
+    const atlasPanel=createMapBoard(el('atlas'),t);
+    function records(groups,rows,byId,toggle,recheck,retry,evidence=()=>undefined,options={}) {
         showSection();
         const box=el('records'), opened=new Set([...box.querySelectorAll('details[open]')].map(d=>d.dataset.note));
         const scroller=memory.querySelector('.tw-memory-scroll'), scroll=scroller.scrollTop;box.replaceChildren();
         const locate=index=>{
             memory.addEventListener('close',()=>requestAnimationFrame(()=>byId(index)),{once:true});memory.close();
         };
+        if (el('view').value==='地图') atlasPanel.update(options,rows,locate);
+        else atlasPanel.hide();
+        const highlights=el('highlights');highlights.replaceChildren();highlights.hidden=!options.overview;
+        const frontIds=new Set();
+        if(options.overview) {
+            for(const {label,value,items} of overviewRows(groups,options.viewer,options.sceneFacts)) {
+                const n=items[0],record=n && rows(n.source);
+                const card=document.createElement(n && record?'details':'article');
+                const line=document.createElement(n && record?'summary':'div');
+                const head=document.createElement('small'),body=document.createElement('strong');
+                head.textContent=t(label);body.textContent=value || n?.value || n?.quote || t('暂无已知记录');
+                line.append(head,body);card.append(line);highlights.append(card);
+                if(record) {
+                    const quote=document.createElement('blockquote');quote.textContent=n.quote || n.value;
+                    const jump=document.createElement('button');jump.type='button';jump.textContent=t('第 {n} 楼',{n:record.index});jump.onclick=()=>locate(record.index);
+                    card.append(quote,jump);
+                    if(n.id)frontIds.add(n.id);
+                }
+            }
+        }
         function appendRecord(n,section) {
             if (n.key && n.text) {
                 const card=document.createElement('details'), summary=document.createElement('summary'), body=document.createElement('p');
@@ -335,13 +368,27 @@ export function drawer(anchor) {
             if (!source || source.rev!==n.sourceRevision) return;
             const detail=document.createElement('details'), summary=document.createElement('summary'), jump=document.createElement('button');
             detail.dataset.note=n.id;detail.open=opened.has(n.id);
-            const fact=n.value?.includes(n.subject)?n.value:[n.subject,n.value].filter(Boolean).join(' · ');
+            let fact=n.value?.includes(n.subject)?n.value:[n.subject,n.value].filter(Boolean).join(' · ');
+            if (el('view').value==='地图' && n.spatial?.type==='position' && n.spatial.place) {
+                fact=(n.colocated || [n.subject]).filter(Boolean).join(' · ')+' → '+n.spatial.place;
+            }
+            if (el('view').value==='地图' && n.spatial?.type==='route' && n.spatial.from && n.spatial.to) {
+                const r=n.spatial, endpoints=r.from+(r.way==='both'?' ↔ ':' → ')+r.to;
+                fact=r.via && r.via!==r.from && r.via!==r.to?r.via+' · '+endpoints:endpoints;
+            }
+            if (el('view').value==='日历' && n.agendaDue) {
+                const when=n.condition || '';
+                const resolved=n.agendaDue.resolved;
+                const anchor=typeof resolved==='string'?resolved:resolved?t(resolved.key,resolved.values):'';
+                const parties=[n.subject,n.target].filter(Boolean).join(' → ');
+                fact=[when || (!anchor?t('时间未定'):''),anchor && anchor!==when?anchor:'',parties,n.topic || fact].filter(Boolean).join(' · ');
+            }
             const lead=document.createElement('span'), meta=document.createElement('small'), floor=document.createElement('span');
             summary.className='tw-index-line';
             lead.className='tw-index-fact';
             meta.className='tw-index-meta';
             floor.className='tw-index-floor';
-            floor.textContent=t('第 {n} 楼',{n:source.index});
+            floor.textContent=source.sourceType?source.name || t('设定原文'):t('第 {n} 楼',{n:source.index});
             lead.textContent=fact || journalLine(n);
             const history=n.mode==='state' && n.current===false?'历史':n.mode==='end'?'已结束':'';
             meta.textContent=[t(n.display||n.kind),n.topic,t(n.stageBefore),t(n.phase),n.condition,
@@ -353,22 +400,34 @@ export function drawer(anchor) {
                     (route.direction?' · '+route.direction:'');
             }
             summary.append(lead,floor);
+            const fullMeta=meta.textContent;
+            meta.textContent=n.agendaDue
+                ?[t(n.stageBefore),t(n.phase || '已约定'),n.remaining && t('余项 {value}',{value:n.remaining}),
+                    n.pendingChange && t('待答提议「{value}」',{value:n.pendingChange.condition || n.pendingChange.quote})].filter(Boolean).join(' · ')
+                :[t(n.display || n.kind),t(history)].filter(Boolean).join(' · ');
             if (meta.textContent) summary.append(meta);
             jump.type='button'; jump.textContent=floor.textContent;
-            jump.onclick=() => locate(source.index);
+            if (source.sourceType) jump.hidden=true;
+            else jump.onclick=() => locate(source.index);
             const change=document.createElement('button'); change.type='button';
             change.textContent=t(n.withdrawn?'恢复判断':'撤回判断'); change.onclick=()=>toggle(n);
             if(n.withdrawn) lead.prepend(t('已撤回')+' · ');
             const origin=document.createElement('p');
             origin.textContent=[t(n.knowledge),t(evidenceDescription(n)),n.matter,n.permission,
-                t('楼作者 {name}',{name:source.name}),n.speaker && t('实际说者 {name}',{name:n.speaker}),
+                source.sourceType?source.name:t('楼作者 {name}',{name:source.name}),n.speaker && t('实际说者 {name}',{name:n.speaker}),
                 n.audienceStatus==='未明' && t('听者未明'),el('view').value==='维护'?
                 (n.known.length?t('登记知情 {name}',{name:n.known.join(locale==='en'?', ':'、')}):t('知情未明')):
                     t('当前知情视角 {name}',{name:el('viewer').value}),
                 n.expression && t('当时的表达「{value}」',{value:n.expression})].filter(Boolean).join(' · ');
             const quote=document.createElement('blockquote');quote.textContent=n.quote;
-            detail.append(summary,origin,quote,jump);
-            if (!n.sceneOnly) detail.append(change);
+            const more=document.createElement('button');more.type='button';more.textContent=t('核对记录');
+            const provenance=document.createElement('div');provenance.className='tw-provenance';
+            const extra=document.createElement('p');extra.textContent=fullMeta;
+            provenance.append(origin);if(fullMeta && fullMeta!==meta.textContent)provenance.append(extra);
+            provenance.hidden=el('view').value!=='维护';more.setAttribute('aria-expanded',String(!provenance.hidden));
+            more.onclick=()=>{provenance.hidden=!provenance.hidden;more.setAttribute('aria-expanded',String(!provenance.hidden));};
+            detail.append(summary,quote,jump,more,provenance);
+            if (!n.sceneOnly) provenance.append(change);
             const floors=new Set([source.index]);
             for (const id of [n.pendingChange?.id,n.linkedTo,n.revises,...(n.dependsOn||[])].filter(Boolean)) {
                 const related=evidence(id), row=related && rows(related.source);
@@ -384,45 +443,85 @@ export function drawer(anchor) {
             }
             section.append(detail);
         }
-        for (const {title,items} of groups) {
-            const fold=title==='远期约定';
+        const listed=new Set();
+        for (const {title,items:rawItems} of groups) {
+            let items=uniqueNotes(rawItems || []);
+            if(el('view').value==='地图' && title==='当前位置') {
+                const shared=new Map();
+                for(const n of items) {
+                    const k=JSON.stringify([n.source,n.sourceRevision,n.quoteStart,n.quote,n.spatial?.place]);
+                    const prior=shared.get(k);
+                    if(prior) {if(!prior.colocated.includes(n.subject))prior.colocated.push(n.subject);}
+                    else shared.set(k,{...n,colocated:[n.subject]});
+                }
+                items=[...shared.values()];
+            }
+            if(options.overview) items=items.filter(n=>{
+                const key=JSON.stringify([n.source,n.subject,n.quote || n.value,n.target || '']);
+                if(frontIds.has(n.id) || listed.has(key))return false;
+                listed.add(key);return true;
+            });
+            if (!items.length)continue;
+            const fold=title==='远期约定' || options.overview || (el('view').value==='地图' && title==='当前位置') ||
+                (el('view').value==='日历' && title==='事项沿革');
             const section=title?document.createElement(fold?'details':'section'):box;
             if (title) {
                 section.dataset.group=title;
                 if (fold) {section.dataset.note='group-'+title;section.open=opened.has(section.dataset.note);}
                 const heading=document.createElement(fold?'summary':'h2');
-                heading.textContent=fold?t(title)+' · '+items.length:t(title);section.append(heading);box.append(section);
+                const label=el('view').value==='日历' && title==='未完的事'?'已约定':title;
+                heading.textContent=fold?t(label)+' · '+items.length:t(label);section.append(heading);box.append(section);
             }
             for (const item of items) appendRecord(item,section);
         }
-        if (!box.childNodes.length) box.textContent=t(el('view').value==='维护'?'此页暂无记事任务。':'当前视角在这一栏还没有可核实的记录。');
+        if (!box.childNodes.length && !options.overview && el('view').value!=='地图') box.textContent=t(el('view').value==='维护'?'此页暂无记事任务。':'当前视角在这一栏还没有可核实的记录。');
         scroller.scrollTop=scroll;
     }
     function timings(calls,summary) {
         // A language switch only needs display metrics. Do not keep the
         // candidate material or generation snapshot after its batch ends.
-        lastTiming=[calls,summary && {availableMs:summary.availableMs,elapsedMs:summary.elapsedMs,
-            status:summary.status,stages:summary.stages}];
+        const acceptedCount=summary?.accepted?.length ?? summary?.acceptedCount ?? summary?.diagnostics?.kept ?? 0;
+        lastTiming=[calls,summary && {availableMs:summary.availableMs,elapsedMs:summary.elapsedMs,acceptedCount,
+            status:summary.status,stages:summary.stages,presetRules:summary.presetRules,diagnostics:summary.diagnostics}];
         const detail=el('timing'), receipt=el('batch-receipt');
         receipt.replaceChildren();
+        const linesBox=el('preset-lines');linesBox.replaceChildren();
+        for(const rule of summary?.presetRules || []) {
+            if(!rule?.text)continue;
+            const origin=document.createElement('strong'),quote=document.createElement('blockquote');
+            origin.textContent=rule.source || '';quote.textContent=rule.text;linesBox.append(origin,quote);
+        }
+        if(!linesBox.childNodes.length)linesBox.textContent=t('本批暂无匹配条款。');
+        const first=summary?.availableMs==null?'—':uiStatus(locale,duration(summary.availableMs));
+        el('run-brief').textContent=summary?t('首张 {first} · {cards} 张 · {requests} 次请求',{first,cards:acceptedCount,requests:calls.length}):'';
         for (const [label,value] of [
             ['首条候选可用',summary?.availableMs==null?'—':duration(summary.availableMs)],
-            ['整批耗时',summary?.elapsedMs==null?'—':duration(summary.elapsedMs)],
-            ['补写次数',summary?calls.filter(c=>c.phase==='补写').length:'—'],
+            ['可用候选',summary?acceptedCount:'—'],
+            ['模型请求次数',summary?calls.length:'—'],
             ['状态',summary?.status||'尚未生成']
         ]) {
             const term=document.createElement('dt'), description=document.createElement('dd');
             term.textContent=t(label);description.textContent=uiStatus(locale,String(value));receipt.append(term,description);
         }
-        const lines=summary?Object.entries(summary.stages).map(([name,ms])=>name+' · '+duration(ms)):[];
+        const lines=summary?[t('整批耗时')+' · '+uiStatus(locale,duration(summary.elapsedMs || 0)),...Object.entries(summary.stages||{}).map(([name,ms])=>name+' · '+duration(ms))]:[];
+        if (summary) lines.push(t('补写次数')+' · '+calls.filter(c=>c.phase==='补写').length);
         if (summary) lines.push('本批 '+calls.length+' 次模型请求 · '+usageText(calls.map(c=>c.usage)));
         for (const call of calls) lines.push(call.phase+' · '+(call.duration||'等待返回')+' · '+usageText([call.usage]));
+        const diag=summary?.diagnostics;
+        if (diag) {
+            for (const [field,label] of Object.entries({raw:'起草返回',parsed:'可解析',kept:'已保留',duplicates:'重复',contentErrors:'内容错误',formatErrors:'格式错误',overflow:'超出张数',local:'本地核对',independent:'模型复核'})) {
+                if (Number.isFinite(diag[field])) lines.push(t(label)+' · '+diag[field]);
+            }
+            for (const card of diag.cards||[]) {
+                if (card.reason) lines.push(t('第 {n} 批 · 候选 {i}',{n:card.attempt,i:card.index})+' · '+uiStatus(locale,card.reason));
+            }
+        }
         detail.querySelector('ol').replaceChildren(...lines.map(line=>{
             const li=document.createElement('li');li.textContent=uiStatus(locale,line);return li;
         }));
     }
     function leaveMemory() {
-        backState=null;
+        backState=null;atlasPanel.hide();
         if (memory.open) memory.close();
         closeCue();if (settingsPage.open) settingsPage.close();if (fullPage.open) fullPage.close();
     }

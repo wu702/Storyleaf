@@ -17,7 +17,7 @@ const {chromium}=require('playwright');
             const s=(await import('/scripts/openai.js')).oai_settings;
             if (window.__TAURITAVERN_HOST__?.platform!=='windows') throw Error('Expected dedicated native desktop host.');
             const version=(await(await fetch('/scripts/extensions/third-party/Storyleaf/manifest.json')).json()).version;
-            if(!['1.1','1.1.0-beta.7'].includes(version)) throw Error('Unexpected version '+version);
+            if(!['1.3','1.2','1.1.0','1.1.0-beta.7'].includes(version)) throw Error('Unexpected version '+version);
             Object.assign(s,{chat_completion_source:'custom',custom_model:'synthetic-input-replay',custom_url:'http://127.0.0.1:1/v1',stream_openai:false,function_calling:false,openai_max_context:8192});
             if(c().mainApi!=='openai')app.changeMainAPI('openai');
             const index=c().characters.findIndex(ch=>ch.avatar==='default_Seraphina.png');

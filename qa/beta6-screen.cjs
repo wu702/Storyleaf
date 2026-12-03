@@ -30,7 +30,7 @@ module.exports=async function({page,frame,result,outputDir,gate,respond,cards}) 
     assert.match(await frame.locator('#tw-card-status').textContent(),/2\/3 张/);await shot('两张补一张');
     await respond({cards:cards.slice(2)});
     await frame.waitForFunction(()=>document.querySelectorAll('.tw-card').length===3 && document.querySelector('#tw-cancel').hidden);
-    await frame.locator('#tw-timing summary').click();
+    await frame.locator('#tw-timing > summary').click();
     const batch=await frame.locator('#tw-batch-receipt').innerText();
     assert.match(batch,/首卡可用/);assert.match(batch,/齐卡/);
     result.screen.timing=batch;

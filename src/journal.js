@@ -1,6 +1,7 @@
 import {authoredProfile} from './author.js';
 import {line} from './scene.js';
-import {isOpenObligation,legacyAgreement,obligationKey} from './obligations.js';
+import {isOpenObligation,isActionableNote,legacyAgreement,obligationKey,obligationPhase} from './obligations.js';
+import {storyAgenda,compareStoryDates} from './story-time.js';
 
 export const profileKinds=new Set(['喜好','厌恶','禁忌','习惯','性格','原则','经历','职责','能力','意图','姿态','衣着','健康']);
 export const relationshipKinds=new Set(['关系','态度']);
@@ -90,9 +91,11 @@ export function journalGroups(view,notes,{subject,target,viewer,player,cardOwner
             add('人物近况',active.filter(n=>['意图','姿态','健康','衣着','喜好','厌恶','禁忌'].includes(n.kind) && n.subject===viewer));
             add('关系变化',active.filter(n=>relationshipKinds.has(n.kind) && (n.subject===viewer || n.target===viewer)));
         }
-        if (view!=='现场总览') {
+        {
             const tasks=new Map();
-            for (const n of active.filter(n=>['约定','抉择'].includes(n.kind) || isOpenObligation(n))) {
+            for (const note of active.filter(n=>isActionableNote(n) && (n.kind==='约定' || n.kind==='事项' || (n.kind==='抉择' && view==='总览')))) {
+                const phase=obligationPhase(note.phase);
+                const n=phase===note.phase?note:{...note,phase};
                 const key=n.kind==='事项' || legacyAgreement(n)?obligationKey(n):n.id;
                 const pair=tasks.get(key)||{};
                 if (n.phase==='改期请求') pair.proposal=n; else pair.standing=n;
@@ -101,6 +104,22 @@ export function journalGroups(view,notes,{subject,target,viewer,player,cardOwner
             const latest=exchangeIds?notes.filter(n=>exchangeIds.has(n.source)).map(n=>n.quote).join(' '):'';
             const open=[...tasks.values()].map(({standing,proposal})=>
                 standing && proposal?{...standing,pendingChange:proposal}:standing||proposal);
+            if (view==='日历' || view==='现场总览') {
+                const dueOf=storyAgenda(notes);
+                const rows=open.map(n=>({...n,agendaDue:dueOf(n)})).sort((a,b)=>compareStoryDates(a.agendaDue,b.agendaDue));
+                const proposed=n=>['请求','改期请求','再次发起'].includes(n.phase) ||
+                    (!n.phase && /[?？]\s*[”」"]?$/u.test(n.quote || ''));
+                if (view==='日历') {
+                    const used=new Set(open.flatMap(n=>[n.id,n.pendingChange?.id]));
+                    add('待回应',rows.filter(proposed));
+                    add('未完的事',rows.filter(n=>!proposed(n) && !n.agendaDue.distant));
+                    add('远期约定',rows.filter(n=>!proposed(n) && n.agendaDue.distant));
+                    add('事项沿革',notes.filter(n=>['事项','约定'].includes(n.kind) && !used.has(n.id)));
+                    add('时间与约定',notes.filter(n=>n.kind==='时间' && n.current));
+                    return sections;
+                }
+                add('近期约定',rows.filter(n=>!n.agendaDue.distant).slice(0,3));
+            } else {
             function priority(n) {
                 const live=exchangeIds?.has(n.source) || exchangeIds?.has(n.pendingChange?.source);
                 const topic=n.topic||n.matter;
@@ -113,11 +132,6 @@ export function journalGroups(view,notes,{subject,target,viewer,player,cardOwner
             const ranked=open.map(n=>({n,score:priority(n)})).sort((a,b)=>b.score-a.score);
             add('未完的事',ranked.filter(x=>x.score>=0).map(x=>x.n));
             add('远期约定',ranked.filter(x=>x.score<0).map(x=>x.n));
-            if (view==='日历') {
-                const used=new Set(open.flatMap(n=>[n.id,n.pendingChange?.id]));
-                add('事项沿革',notes.filter(n=>['事项','约定'].includes(n.kind) && !used.has(n.id)));
-                add('时间与约定',notes.filter(n=>n.kind==='时间' && n.current));
-                return sections;
             }
         }
         if (exchangeIds) add('本轮变化',notes.filter(n=>exchangeIds.has(n.source) &&

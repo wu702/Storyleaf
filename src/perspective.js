@@ -1,17 +1,21 @@
 import {exchangeRows,immediateScene} from './exchange.js';
 import {characterWriting} from './author.js';
+import {writingCardFields} from './map-writing.js';
 import {sharedProgress} from './progress.js';
-import {allowedLore} from './lore.js';
+import {allowedLore,referenceMapEntry} from './lore.js';
 export {allowedLore} from './lore.js';
 import {inward} from './interior.js';
 import {traceRows,sentTrace,makeWireReceipt,wireSourceLabels} from './evidence.js';
-import {spokenInput,sourceAllows,needsSceneRead} from './attribution.js';
+import {spokenInput,needsSceneRead,remoteSpeech,sourceAllows} from './attribution.js';
 import {characterPhrases,languageGuide} from './voice.js';
 import {scopedJudgment} from './journal.js';
 import {NS,storyText,views} from './state.js';
 import {observedPlaces} from './spatial-observations.js';
+import {locationTerms} from './scene-locations.js';
 import {routeQuestion} from './geography.js';
-import {storyPrompt,bodyIntent,displacedByTransfer,currentThoughts,currentTurnTerms,currentScene,sceneReferences,evidenceLabel,completeUtterance,playerSamples,useWording,writingFrame,instructedMode,asksVerbatim,asksSource,outsideSpeech} from './context.js';
+import {relationEvidence} from './context.js';
+import {taskLanguage} from './task-language.js';
+import {storyPrompt,bodyIntent,displacedByTransfer,currentThoughts,currentTurnTerms,currentScene,sceneReferences,evidenceLabel,completeUtterance,playerSamples,useWording,writingFrame,instructedMode,addressInstruction,addressGuide,asksVerbatim,asksSource,outsideSpeech} from './context.js';
 
 const wireBytes=s=>new TextEncoder().encode(s).length;
 const wording=text=>text.replace(/[。.!！\s]+$/u,'');
@@ -38,7 +42,7 @@ export function perspective(store,host) {
             get setup() {return setup;},
             accept(entry) {
                 if (!current()) {if (dry) return false;throw Error('世界书扫描期间故事或视角已改变，请重试。');}
-                return allowedLore(entry,viewer,[player,c.name2,viewer]);
+                return !referenceMapEntry(entry) && allowedLore(entry,viewer,[player,c.name2,viewer]);
             },
             project(history,submitted,replacing=false) {
                 if (!current()) {if(dry) return [];throw Error('正文组装期间故事或视角已改变，请重试。');}
@@ -51,22 +55,22 @@ export function perspective(store,host) {
                 const intent=writeAs?'scene':bodyIntent(visibleInput);
                 let focused=viewer!==player && ['promises','progress'].includes(intent)
                     ?sharedProgress(snap,viewer,player,visibleInput,intent,before):null;
-                const fields=c.getCharacterCardFields?.()||{};
+                const fields=writingCardFields(c.getCharacterCardFields?.()||{},viewer);
                 const frame=writingFrame(snap.rows,c.name1,c.name2,fields.mesExamples,before,snap.voiceRevision);
                 const override=writeAs===player && (instructedMode(visibleInput,player,c.name2,player,true)?.self || session.playerPov);
                 const role=override && override!=='follow' && views[override]?views[override][1]:
                     viewer===player?frame.playerVoice:viewer===c.name2?frame.characterVoice:'';
+                const address=viewer===player && (override && override!=='follow'?override:frame.pov)!=='second' && (addressInstruction(visibleInput) ||
+                    (['you','third'].includes(session.playerAddress)?session.playerAddress:frame.playerAddress));
                 const selected=sceneReferences(snap,viewer,visibleInput,before);
                 const located=immediateScene(snap,viewer,player,c.name2,before,visibleInput);
-                if (intent==='opening-place') {
-                    const noun=/窗|window/iu.test(visibleInput)?/窗|window/iu:/门|door/iu;
-                    const first=snap.rowAt(0);
-                    const refs=located.filter(r=>r.floor===0 && r.kind==='地点' && r.quote && noun.test(r.quote) &&
-                        !r.speaker && !r.partialHearing && sourceAllows(first,player,r.start,r.quote.length) &&
-                        !(snap.notesAt(first)||[]).some(n=>r.start<n.quoteStart+n.quote.length && n.quoteStart<r.start+r.quote.length &&
-                            !snap.visible(n.id,player,before))).slice(0,2);
-                    focused={refs,terms:refs.length?'回想刚见面的情景，眼前是「'+refs.map(r=>r.quote).join('」「')+'」。按当时所见回答。':
-                        '回想刚见面时的情形，只说自己当时看见的部分；记不清可以直说。'};
+                if (intent==='opening-place' || intent==='recipient') {
+                    const refs=relationEvidence(snap,viewer,visibleInput,[...located,...selected.refs],player,c.name2,before).slice(0,6);
+                    const en=taskLanguage([visibleInput])==='en';
+                    const lead=intent==='recipient'?(en?'Witnessed handoff':'亲历的交付'):(en?'At the first meeting':'初见的情景');
+                    const terms=refs.length?lead+' · '+refs.map(r=>r.quote+(r.holder?(en?' → recipient ':' → 接手人 ')+r.holder:'')).join(' / '):
+                        (en?'The available evidence does not settle this question. Answer within what you witnessed.':'可见原文尚未证实所问细节。只按自己知道的情况回答。');
+                    focused={refs,terms};
                 }
                 if (focused) materials.push(...focused.refs);
                 const clockItem=n=>n.kind==='时间' || /(?:\d+[：:]\d{2}|几点|[一二两三四五六七八九十\d]+(?:点(?:钟|半)?|声(?:钟|铃)))/u.test(n.quote||n.gist||'');
@@ -85,13 +89,14 @@ export function perspective(store,host) {
                 const profile=viewer===player?{persona:fields.persona}:viewer===c.name2?{description:fields.description,personality:fields.personality}:{};
                 const note=snap.cue==='due'?session.foreshadow?.text:'';
                 const represented=new Set();
-                setup={turnWriting:['本轮执笔：'+viewer+'。',role,...thoughts.map(n=>'第'+n.floor+'楼'+viewer+'自己的心声：'+n.quote+'。由本人决定是否表达。'),languageGuide(snap.rows.slice(-7).filter(r=>r.index<before),'body',viewer),
+                setup={turnWriting:['本轮执笔：'+viewer+'。',role,address && addressGuide(address,c.name2),...thoughts.map(n=>'第'+n.floor+'楼'+viewer+'自己的心声：'+n.quote+'。由本人决定是否表达。'),languageGuide(snap.rows.slice(-7).filter(r=>r.index<before),'body',viewer),
                     snap.writing?.customBody && snap.writing.bodyStyle && '玩家指定的正文文风：'+snap.writing.bodyStyle+'。',
                     note && '本条正文要求：'+note].filter(Boolean).join(' '),
                     terms:focused?focused.terms:currentTurnTerms(snap,viewer,intent==='clock'?scene.filter(clockItem):scene,before,represented,visibleInput,r=>materials.push(r)),
                     profile:intent==='clock'||focused?'':characterWriting(profile,viewer,viewer===player?c.name2:player,question),
                     bodyTokens:snap.writing?.customBody?snap.writing.bodyTokens:undefined,currentClock,verbatim:asksVerbatim(visibleInput),sourceQuestion:asksSource(visibleInput)};
                 if (intent==='proposal') setup.terms+='\n'+player+'正在提出请求，尚待'+viewer+'答复。';
+                if (focused) setup.terms+='\n'+locationTerms(snap.sceneAt?.(viewer,before),taskLanguage([visibleInput])==='en');
                 if (intent==='pledge') setup.terms+='\n'+player+'刚作出承诺，实际履行另以行动为据。';
                 for (const [key,label] of [['description','描述'],['personality','性格'],['scenario','场景'],['system','主提示'],['jailbreak','历史后提示'],['charDepthPrompt','深度提示'],['persona','玩家设定']]) {
                     if (fields[key]) origins.push({text:fields[key],source:key==='persona'?label:'角色卡 · '+label});
@@ -134,7 +139,18 @@ export function perspective(store,host) {
                     const raw=c.chat[row.index];
                     if (raw?.extra?.storyleaf?.id!==id || storyText(raw)!==row.text) continue;
                     const parts=[];
-                    if (authorized && raw===input && !needsSceneRead(row.text) && snap.mayUseOwnLine(row.id)) {
+                    // A submitted speech is addressed to the writer. Describing
+                    // a private movement on that floor does not transmit it.
+                    const seesInput=snap.sceneAllows?.(row,viewer,0,row.text.length,before)!==false;
+                    const reportsRoute=routeQuestion(row.text) && observedPlaces(row,[player,c.name2],snap.previousRow?.(row))
+                        .some(n=>n.spatial.type==='route' && n.spatial.access!=='unknown');
+                    const sentRemotely=authorized && raw===input && remoteSpeech(row).filter(n=>n.target===viewer && sourceAllows(row,viewer,n.start,n.quote.length));
+                    if (sentRemotely?.length && snap.mayUseOwnLine(row.id)) {
+                        for (const remote of sentRemotely) {
+                            parts.push('['+remote.channel+' · '+remote.speaker+' → '+remote.target+'] '+remote.quote);
+                            materials.push({floor:row.index,start:remote.start,quote:remote.quote,reason:'发送给执笔人的远程发言'});
+                        }
+                    } else if (authorized && raw===input && !needsSceneRead(row.text) && (seesInput||reportsRoute) && snap.mayUseOwnLine(row.id)) {
                         const publicText=spokenInput(row.text,row.name,viewer);
                         if (publicText) {
                             parts.push(publicText);materials.push({floor:row.index,quote:publicText,reason:'本次实发给执笔人物的文字'});
@@ -154,6 +170,7 @@ export function perspective(store,host) {
                             .filter(n=>n.spatial.type==='route' && n.spatial.from && n.spatial.to && n.known.includes(viewer)):[];
                         let routeEnd=-1;
                         for (const span of spans) {
+                            if (snap.sceneAllows?.(row,viewer,span.start,span.quote.length,before)===false) continue;
                             // Keep a complete witnessed itinerary once. Shorter
                             // reader pieces inside that same source range add no
                             // new narrative. Attributed speech keeps its speaker.
@@ -186,7 +203,7 @@ export function perspective(store,host) {
                     }
                 }
                 if (!dry) {
-                    const style=writeAs?{owner:c.name2,phrases:characterPhrases(c.getCharacterCardFields?.().personality)}:undefined;
+                    const style=writeAs?{owner:c.name2,phrases:characterPhrases(fields.personality)}:undefined;
                     const inject=focused?'':storyPrompt(snap,{...session,focus:viewer},viewer,included,speech,observations.reverse(),style,{latest,before,immediate,represented,submittedRoute,participants:[player,c.name2],material:selected,onReferences:refs=>materials.push(...refs),onExpression:guide=>{setup.expression=guide;},
                         onRecall:line=>{if(line) setup.turnWriting+=' '+line;}});
                     host.inject(inject,viewer);
@@ -221,12 +238,24 @@ export function perspective(store,host) {
         if(!host.ask) return;
         const snap=store.snapshot();
         const guard=()=>{signal?.throwIfAborted();if(!store.matches(snap,true)) throw Error('现场已改变');};
+        guard.signal=signal;
         const receipts=[],start=performance.now();
+        let localOnly=false;
         guard();
         await store.prepareScene(viewer,before,submitted && !needsSceneRead(submitted.mes)?submitted.extra?.[NS]?.id:null,
-            (system,data,budget)=>host.ask(system,data,budget,usage=>receipts.push(usage),signal),guard);
+            async(system,data,budget)=>{
+                try {
+                    const result=await host.ask(system,data,budget,usage=>receipts.push(usage),signal);
+                    if(Array.isArray(result?.spans))return result;
+                } catch {guard();}
+                // No additional span is admitted when the optional reader is unavailable.
+                // Keep the normal host reply usable with its verified and local evidence.
+                localOnly=true;
+                return {spans:[]};
+            },guard,
+            submitted && spokenInput(submitted.mes,submitted.name,viewer));
         guard();
-        reading={ms:performance.now()-start,receipts};
+        reading={ms:performance.now()-start,receipts,localOnly};
     }
     return {begin,prepare,invalidate,clearTrace,presetSources:type=>host.presetSources?.(type)||[],
         trace:()=>receipt?.session===store.current()?receipt:null,updated(i){if(sentLength && (!Number.isInteger(i)||i<sentLength)) invalidate();}};

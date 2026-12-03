@@ -31,7 +31,7 @@ const english={
     '记忆分区':'Memory sections','栏目':'View','记忆视图':'Memory view','谁的视角':'Viewpoint','知情视角':'Whose knowledge to show','档案人物':'Person','对谁':'Toward','交换方向':'Swap direction',
     '自定义记忆查看人物':'Custom viewpoint','默认查看人物':'Default viewpoint','留空查看当前角色的记忆':'Leave blank for the current character','较新页':'Newer','较早页':'Older','重试记事存盘':'Retry saving memory',
     '现场':'Scene','人物':'People','地点与路线':'Places & routes','约定与日程':'Plans & dates','维护':'Maintenance','作者记事维护':'Memory maintenance','返回记忆':'Back to memory',
-    '总览':'Scene','摘要':'Recent events','人物档案':'Profile','人物关系':'Relationships','心境':'Thoughts & feelings','健康':'Health','人物知情':'Sources of knowledge','逐楼':'Source messages','地图':'Places & routes','日历':'Plans & dates',
+    '总览':'Scene','摘要':'Recent events','人物档案':'Profile','人物关系':'Relationships','心境':'Thoughts & feelings','健康':'Health','人物知情':'Sources of knowledge','逐楼':'Source messages','地图':'Map','日历':'Plans & dates',
     '从谁出发':'From','维护与来源':'Maintenance and sources','返回栏目':'Return to section',
     '下次有效回复':'On the next reply','待触发':'Scheduled','已过触发楼':'Already applied','来源已改变':'Source changed','状态':'Status','首条候选可用':'First draft ready','整批耗时':'Total batch time','补写次数':'Refills','尚未生成':'No run yet',
     '起草':'Draft','审卡':'Review','补写':'Refill','现场取材':'Scene evidence','等待返回':'Waiting','生成中':'Generating','待补写':'Awaiting refill','未完成':'Incomplete','已停止本批':'Batch stopped',
@@ -81,6 +81,94 @@ const english={
     '宿主计数失败':'Host token count failed','原生预设组装需要 Chat Completions 连接':'Native preset assembly requires a Chat Completions connection','原生预设组装时缺少素材，请检查预设及上下文预算':'Preset assembly omitted the material. Check the preset and context budget.','原生预设组装时缺少任务提示，请检查预设及上下文预算':'Preset assembly omitted task instructions. Check the preset and context budget.','原生预设组装时缺少素材和任务提示，请检查预设及上下文预算':'Preset assembly omitted task instructions and material. Check the preset and context budget.'
 };
 
+Object.assign(english,{
+    "如何称呼对方": "How to address the other character",
+    "本线玩家对另一角色的称呼": "Player address for the other character in this chat",
+    "对方用“你”": "Address them as “you”",
+    "对方用姓名或第三人称": "Use their name or third person",
+    "意外转折": "Unexpected twist",
+    "本批使用的预设条款": "Preset wording used for these drafts",
+    "本批暂无匹配条款。": "No matching preset wording for this batch.",
+    "现场要点": "Scene at a glance",
+    "在场人物": "People present",
+    "刚刚发生": "What just changed",
+    "待处理": "Still open",
+    "暂无已知记录": "No confirmed record yet",
+    "核对记录": "Inspect record",
+    "故事底图": "Story map",
+    "地点关系图": "Place connections",
+    "查看地点": "Explore a place",
+    "查看 {name}": "View {name}",
+    "底图过大，请缩小图片后再试。": "This image is too large. Resize it and try again.",
+    "请选择 16 MB 以内的 PNG、JPEG 或 WebP 图片。": "Choose a PNG, JPEG or WebP image of up to 16 MB.",
+    "无法读取这张底图。": "The map image could not be opened.",
+    "底图保存失败。": "The map could not be saved.",
+    "在底图上标出 {name}": "Pin {name} on the map",
+    "取消标点": "Cancel pin",
+    "保存坐标": "Save position",
+    "点选底图中的位置，或填写百分比坐标。": "Tap a spot on the map or enter its coordinates as percentages.",
+    "这个地点尚未标在底图上。": "This place has no pin on the map yet.",
+    "连线表示已知路线，未记载的方位留空。": "Lines show known routes. Bearings appear when documented.",
+    "当前视角尚无可定位的地点。": "This viewpoint has no known place to position yet.",
+    "管理底图": "Manage base map",
+    "选择自己的地图图片": "Choose your map image",
+    "移除自选底图": "Remove selected map",
+    "西北": "NW",
+    "北": "N",
+    "东北": "NE",
+    "西": "W",
+    "东": "E",
+    "西南": "SW",
+    "南": "S",
+    "东南": "SE"
+});
+
+Object.assign(english,{'双向通路':'Two-way route','单向通路':'One-way route','方位未明':'Bearing unknown','路线':'Route'});
+
+Object.assign(english,{'搜索已知地点':'Search known places','上一页路线':'Previous routes','下一页路线':'Next routes'});
+
+Object.assign(english,{'本轮使用已有依据':'Used existing evidence for this turn','故事已切换':'The active chat changed'});
+Object.assign(english,{'图层':'Map layer','全部地点':'All places','原图连线':'Source map connection'});
+Object.assign(english,{'熟悉地点':'Familiar place','平常走法':'Usual route','听说的地点':'Reported place'});
+Object.assign(english,{'剧情现场':'Current story'});
+Object.assign(english,{'未注明子区':'Unspecified subarea'});
+Object.assign(english,{'地图视角':'Map viewpoint','{name}所知':'Known to {name}','玩家参考地图':'Player reference map',
+    '参考图供玩家查阅，每位人物按自己见过或获知的路线行动。':'A reference for the player. Each character acts on the routes they have learned.'});
+Object.assign(english,{'这里仅有已知地点，尚未记载相连的路线。图上位置仅作示意。':'These places have no recorded connection here. The arrangement is schematic.',
+    '相连地点与依据':'Connections and sources','底图供玩家定位，图上标点依本视角的剧情记录显示。':'The image is a player reference. Markers follow the selected viewpoint.'});
+Object.assign(english,{'地点连线图':'Connected places','连线表示地点关系，图上位置与距离仅作示意。':'Lines show known connections. The layout does not indicate direction or distance.',
+    '已显示 {shown}／{all} 个地点，可切换查看。':'Showing {shown} of {all} places. Select another to explore.',
+    '从地点连线图选择标点':'Choose a place to pin from the diagram','图示路线':'Mapped route','规划路线':'Planned route','转述路线':'Reported route',
+    '玩家地图与设定图例':'Map and setting sources','设定原文':'Setting excerpt','图示地点':'Mapped place','区域归属':'Area membership','相对方位':'Relative bearing'});
+Object.assign(english,{
+    '近期约定':'Upcoming commitments','已约定':'Confirmed plans','待回应':'Awaiting a reply','时间未定':'Time unspecified',
+    '周日':'Sun','周一':'Mon','周二':'Tue','周三':'Wed','周四':'Thu','周五':'Fri','周六':'Sat','故事第 {n} 天':'Story day {n}',
+    '没有已核实的相连路线。':'No connecting route is established.',
+    '阶段与请求明细':'Stages and requests','首张 {first} · {cards} 张 · {requests} 次请求':'First ready {first} · Drafts {cards} · Requests {requests}',
+    '可用候选':'Drafts ready','模型请求次数':'Model requests','起草返回':'Drafts returned','可解析':'Parsed','已保留':'Kept','重复':'Duplicates',
+    '内容错误':'Content errors','格式错误':'Format errors','超出张数':'Over requested count','本地核对':'Local checks','模型复核':'Model reviews','第 {n} 批 · 候选 {i}':'Batch {n} · Draft {i}'
+});
+Object.assign(english,{
+    '剧情位置':'Story position','位置待确认':'Location unconfirmed','回到剧情位置':'Return to story position',
+    '浏览范围':'Explore','眼前出口':'Nearby exits','整层':'Floor','全屋':'Building','全镇':'Town',
+    '查看楼层':'Browse floor','选择楼层':'Select a floor','浏览地图':'Explore map','上次确认':'Last confirmed',
+    '上北下南，左西右东':'North up, east right','门的位置':'Door position','未定位在本图的地点（{n}）':'Places without a position on this plan ({n})',
+    '亲历走法':'Personally travelled','只闻其名':'Known by name','听人提及':'Heard about','亲眼所见':'Seen in person',
+    '日常熟悉':'Familiar','图上所见':'Seen on a map','相通的出口':'Connections','接在{part}':'Joins at {part}',
+    '东端':'east end','西端':'west end','北端':'north end','南端':'south end','中段':'middle','起点':'start','尽头':'end',
+    '{side}侧':'{side} side','楼梯':'Stairs','东西延伸':'Runs east–west','南北延伸':'Runs north–south',
+    '仅从对端到达':'Incoming only','路线依据':'Route source','地理关系与规划':'Geography and plans',
+    '相邻':'Adjacent','房内物品':'Room contents','收在{container}':'In {container}','乘车路线':'Transit routes',
+    '查看上次所在地':'Show last confirmed place','缩小地图':'Zoom out','放大地图':'Zoom in','走廊接点未注明':'Position along the corridor unspecified',
+    '走法待确认':'Route not established','准入待确认':'Entry unconfirmed',
+    '浏览位置':'Viewing','上一处':'Previous place','探索地图':'Explore map','知情依据':'Knowledge source','从此处可见':'Visible from','设定通路':'Mapped connections',
+    '周围的出口':'Nearby exits','已知通路':'Known connections','其他已知通路':'Other known routes','看得见':'In sight','眼前物品':'In sight','已知物品':'Known objects',
+    '地图资料':'Map source','设定依据':'Setting source','世界书':'Worldbook','角色卡':'Character card','玩家设定':'Player profile',
+    '门后去向待确认':'Destination beyond this door unknown','观察':'Look','靠近':'Approach','敲门':'Knock','试着开门':'Try opening','通过':'Pass through','触碰':'Touch',
+    '隐蔽':'Concealed','其他设定状态':'Other map states','搜索其他状态':'Search other states','已停用':'Disabled','备选状态':'Alternative','当前不适用':'Currently inapplicable','没有匹配的设定。':'No matching setting.',
+    '设定原图':'Original maps','选择设定原图':'Select original map','原图 {n}':'Original map {n}','上一张原图':'Previous original map','下一张原图':'Next original map',
+    '平移查看原图':'Pan original map','缩小原图':'Zoom out original map','放大原图':'Zoom in original map','适合宽度':'Fit width','原始尺寸':'Actual size','原图范围':'Map area','全部原图':'All originals','这张设定原图未能载入。':'This original map could not be loaded.'
+});
 export function uiLocale(preference,hostLanguage=globalThis.document?.documentElement?.lang || globalThis.navigator?.language || 'zh') {
     if (preference==='zh' || preference==='en') return preference;
     return /^zh(?:[-_]|$)/i.test(hostLanguage)?'zh':'en';

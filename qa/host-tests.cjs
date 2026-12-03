@@ -1,6 +1,6 @@
 // Replay both host fronts with synthetic data. No provider connection is used.
 const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
-const {chromium}=require('playwright');
+const {chromium}=require(process.env.STORYLEAF_QA_PLAYWRIGHT || 'playwright');
 const lab=path.resolve(__dirname,'..');
 const dir=process.argv[2], mode=process.argv[3];if(!dir || !['desktop','mobile','native'].includes(mode))throw Error('hosts directory and desktop/mobile required');
 const native=mode==='native', mobile=mode!=='desktop', tt=path.join(dir,'mobile'), ttSrc=path.join(tt,'src');
@@ -31,6 +31,7 @@ const premiseProbe=process.argv.includes('--premise');
 const sourceOverlay=process.env.STORYLEAF_QA_EXTENSION;
 const journalProbe=process.argv.includes('--journal');
 const result={mode,integrityProbe,checks:[],requests:[],errors:[],externalBlocked:[]};
+const continuityProbe=process.argv.some(arg=>/^--release-live=(?:v14|nearby)-/.test(arg));
 async function liveAnswer(payload){
     const route=fs.readFileSync(path.join(dir,'live-route.tmp'),'utf8').trim();
     const reply=await fetch(route,{method:'POST',body:JSON.stringify(payload)});
@@ -186,9 +187,14 @@ function replay(payload) {
     result.backendIdentity=await nativePage.evaluate(()=>window.__TAURITAVERN_HOST__);
     assert.deepEqual(result.backendIdentity,{platform:'windows',kind:'desktop'});
  }
- const browser=await chromium.launch({channel:'msedge',headless:true,args:['--disable-background-networking']});
+ const deviceEndpoint=process.env.STORYLEAF_QA_DEVICE_CDP;
+ if(deviceEndpoint && (!mobile || native || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(deviceEndpoint))) throw Error('Expected a forwarded loopback phone Chromium endpoint');
+ const browser=deviceEndpoint ? await chromium.connectOverCDP(deviceEndpoint) : await chromium.launch({channel:'msedge',headless:true,args:['--disable-background-networking']});
+ let page;
  try {
-    const page=await browser.newPage({hasTouch:mobile,viewport:mobile?{width:390,height:844}:{width:1440,height:1000}});
+    page=deviceEndpoint ? await browser.contexts()[0].newPage() : await browser.newPage({hasTouch:mobile,viewport:mobile?{width:390,height:844}:{width:1440,height:1000}});
+    if(deviceEndpoint) {await page.bringToFront();await page.setViewportSize({width:390,height:844});}
+    if(deviceEndpoint) result.deviceEngine={userAgent:await page.evaluate(()=>navigator.userAgent),engine:browser.version()};
     if (mobile && process.argv.includes('--release-ui')) await page.addInitScript(()=>{
         // Start the official English host UI for its public English example.
         try {localStorage.setItem('language','en');} catch {}
@@ -286,6 +292,7 @@ function replay(payload) {
         catch(error) {result.nativeFailure=String(error.message||error).slice(0,400);pending=null;throw error;}
     });
     await page.goto(origin,{waitUntil:'domcontentloaded'});
+    if(deviceEndpoint) await page.evaluate(async()=>{try {window.fixtureScreenLock=await navigator.wakeLock?.request('screen');} catch { /* the device can still run the fixture */ }});
     let frame=page;
     if(mobile){
         if(real) await page.exposeFunction('liveFiction',liveAnswer);
@@ -340,6 +347,24 @@ function replay(payload) {
         document.querySelector('#tw-drawer').open=true;
         const f=document.querySelector('#tw-focus');f.value='芦青';f.dispatchEvent(new Event('change'));
     });
+    if (process.argv.includes('--v13-map-reference-fence')) {
+        await require('./v13-reference-fence.cjs')({frame,result});return;
+    }
+    if (process.argv.includes('--v14-worldbooks')) {
+        await require('./v14-worldbooks.cjs')({frame,result,outputDir});return;
+    }
+    if (process.argv.includes('--nearby-map-panel')) {
+        await require('./map-host.cjs')({page,frame,result,outputDir});return;
+    }
+    if (process.argv.includes('--v13-map-state')) {
+        await require('./v13-state-panel.cjs')({page,frame,result,outputDir});return;
+    }
+    if (process.argv.includes('--v12-panel')) {
+        await require('./v12-panel.cjs')({page,frame,result,outputDir});return;
+    }
+    if (process.argv.includes('--v12-api-host')) {
+        await require('./v12-api-host.cjs')({frame,result});return;
+    }
     if (process.argv.includes('--release-ui')) {
         await require('./release-ui.cjs')({page,frame,result,outputDir});return;
     }
@@ -400,7 +425,8 @@ function replay(payload) {
         const c=window.fx(), tail=c.chat.at(-1), id=tail?.extra?.storyleaf?.id;
         return id && ['done','failed'].includes(c.chatMetadata.storyleaf.records[id]?.status);
     },null,{timeout:20000});
-    const setStage=async stage=>{result.stage=stage;if(mobile)await page.evaluate(s=>window.result.stage=s,stage);};
+    if(continuityProbe && !mobile)await page.evaluate(()=>{window.result={requests:[]};});
+    const setStage=async stage=>{result.stage=stage;if(mobile || continuityProbe)await page.evaluate(s=>window.result.stage=s,stage);};
     if(process.argv.includes('--release-cast')){
         await require('./release-cast-host.cjs')({page,frame,result,pull,setStage,outputDir,mode,mobile});return;
     }
@@ -698,7 +724,7 @@ function replay(payload) {
                 const batch=(await pull()).filter(r=>['候选','审卡'].includes(r.kind));
                 assert.ok(batch.length>=2);
                 for(const r of batch) assert.doesNotMatch(JSON.stringify(r.payload.messages),/鸢尾四十七|幕后留记/);
-                await frame.locator('#tw-timing summary').click();
+                await frame.locator('#tw-timing > summary').click();
                 assert.match(await frame.locator('#tw-timing ol').innerText(),/候选[^]*秒[^]*审卡[^]*秒/);
                 if(!native) await page.screenshot({path:path.join(outputDir,mode+'-timings.png')});
             }
@@ -1403,7 +1429,13 @@ function replay(payload) {
     for(const r of result.requests.filter(r=>['审卡','候选'].includes(r.kind)))assert.doesNotMatch(JSON.stringify(r.payload),/蓝蜡|紫砂鹭|花青印|黑曜签/);
     result.errors=errors.slice(-8);
 
- } finally {if(mobile&&!native){const p=browser.contexts()[0]?.pages()[0];if(p)result.requests=await p.evaluate(()=>window.result?.requests||[]).catch(()=>[]);}await browser.close();if(nativeBrowser) await nativeBrowser.close();if(sink)await new Promise(r=>sink.close(r));}
+ } finally {
+    if((mobile && !native || continuityProbe) && page) result.requests=await page.evaluate(()=>window.result?.requests||[]).catch(()=>[]);
+    if(deviceEndpoint) await page?.close().catch(()=>{});
+    await browser.close();
+    if(nativeBrowser) await nativeBrowser.close();
+    if(sink) await new Promise(r=>sink.close(r));
+ }
 })().catch(e=>{result.failure=String(e.stack);process.exitCode=1;}).finally(()=>{
  if((process.argv.includes('--beta7-presets') || process.argv.includes('--beta6-presets'))) result.requests=result.requests.map(r=>({
     stage:r.stage,kind:r.kind,messages:r.payload?.messages||r.messages,model:r.payload?.model,

@@ -2,6 +2,10 @@
 // A draft never advances native book cooldowns, recursion, or probability.
 import {readerText} from './author.js';
 
+export function referenceMapEntry(entry) {
+    return entry?.extensions?.storyleafAtlas?.reference===true || /\[(?:叙笺参考地图|Storyleaf reference map)\]/iu.test(entry?.comment || entry?.name || '');
+}
+
 export function allowedLore(entry,viewer,participants=[]) {
     const comment=String(entry.comment||'');
     for (const [tag,group] of [['叙笺仅组内',true],['叙笺知情',false]]) {
@@ -39,6 +43,7 @@ export function rankCandidateLore(entries=[],query='') {
 }
 export function candidateBookEntries(entries,{viewer,player,character,query},settings={}) {
     const result=[];
+    const readText=settings.readText||readerText;
     for (const e of entries) {
         // These host conditions require a live activation scan. Defer them
         // instead of borrowing another actor's activation or mutating timers.
@@ -53,9 +58,9 @@ export function candidateBookEntries(entries,{viewer,player,character,query},set
             if (filter.tags.some(tag=>settings.tags.includes(tag))===!!filter.isExclude) continue;
         }
         const expand=s=>String(s||'').replaceAll('{{user}}',player).replaceAll('{{char}}',character);
-        const source=expand(readerText(e.content));
+        const source=expand(readText(e.content));
         if (!source.trim() || /\{\{|\}\}/u.test(source)) continue;
-        const text=readerText(settings.render?.(e,source)??source);
+        const text=readText(settings.render?.(e,source)??source);
         if (!text.trim() || /\{\{|\}\}/u.test(text)) continue;
         const sensitive=e.caseSensitive??settings.caseSensitive;
         const normalize=s=>sensitive?s:s.toLowerCase();

@@ -10,7 +10,9 @@ const cases={
 module.exports=async function({page,frame,setStage,result}) {
     const flag=process.argv.find(s=>/^--(?:beta[67]|release)-live=/.test(s));
     const name=flag.split('=')[1];
-    const suite=flag.startsWith('--release-live=')?require('./release-scenarios.cjs'):require('./beta7-scenarios.cjs');
+    const suite=name.startsWith('nearby-')?require('./nearby-official.cjs'):name.startsWith('v14-')?require('./v14-continuity.cjs'):name.startsWith('v13-')?require('./v13-live.cjs'):
+        ['native','branches','intimate','train'].includes(name)?require('./v12-live-scenarios.cjs'):
+        flag.startsWith('--release-live=')?require('./release-scenarios.cjs'):require('./beta7-scenarios.cjs');
     const scenario=Object.hasOwn(cases,name)?cases[name]:suite.cases[name];
     assert.ok(scenario);
     const root=path.resolve(process.env.STORYLEAF_QA_EXTENSION||path.join(__dirname,'..'));
@@ -18,14 +20,36 @@ module.exports=async function({page,frame,setStage,result}) {
     for(const n of ['index.js','style.css','manifest.json',...fs.readdirSync(path.join(root,'src')).sort().map(n=>'src/'+n)]) {
         digest.update(n+'\n');digest.update(fs.readFileSync(path.join(root,n)));
     }
-    const key=fs.readFileSync(0,'utf8').trim();
-    if (!/^sk-[\w-]+$/.test(key)) throw Error('缺少测试凭据');
+    const localReplay=/^(?:v14|nearby)-/.test(name) && process.argv.includes('--v14-replay');
+    const key=localReplay?'':fs.readFileSync(0,'utf8').trim();
+    if (!localReplay && !/^sk-[\w-]+$/.test(key)) throw Error('缺少测试凭据');
+    result.provider=localReplay?'local fixture':'https://api.deepseek.com/chat/completions';
     Object.assign(result,{version:JSON.parse(fs.readFileSync(path.join(root,'manifest.json'))).version,
         runtimeDigest:digest.digest('hex'),case:name,scenes:[],turns:[]});
     let issued=0;
     await page.exposeFunction('fictionalBeta6',async({messages,max_tokens,stream,id})=>{
         if (++issued>(name==='natural'?80:scenario.player?32:14)) throw Error('已达到此虚构回放的调用上限');
         const start=performance.now();
+        if(localReplay) {
+            const prompt=messages.map(m=>JSON.stringify(m.content)).join('\n');
+            const en=name==='v14-en' || name.startsWith('nearby-en-');
+            const doorTest=name.startsWith('nearby-');
+            const familiar=/父母(?:的)?(?:房|卧室)|parents?[’'\x22]?s? (?:bed)?room/i.test(prompt);
+            const atDoor = en?(familiar?"That west door is my parents’ room. I touch the wooden bench.":"I do not know where the west door leads. I touch the wooden bench."):(familiar?'西侧那扇门是我父母房的门，我伸手摸摸东墙的木凳。':'我不知道西侧这扇门通向哪儿，伸手摸了一下东墙的木凳。');
+            const packet=messages.flatMap(m=>String(m.content||'').split('\n')).flatMap(line=>{
+                try{return [JSON.parse(line)];}catch{return [];}
+            }).find(p=>p?.cards||p?.actionPlans);
+            const output=stream&&doorTest?atDoor:stream?(en?'I am in the entry hall.':'我在玄关。'):
+                /【叙笺·候选】|\[Storyleaf · Candidates\]/.test(prompt)?JSON.stringify({cards:[{plan:packet?.actionPlans?.[0]?.id,title:en?'Check the radio':'检查对讲机',body:doorTest?atDoor:en?'I check the radio in my hand.':'我低头检查手里的对讲机。'}]}):
+                /【叙笺·现场】|Select source fragments/.test(prompt)?'{"spans":[],"unseenFloors":[]}':
+                /【叙笺·核证】|Verify individual records/.test(prompt)?'{"keep":[]}':
+                /【叙笺·审卡】|\[Storyleaf · Review\]/.test(prompt)?JSON.stringify({decisions:(packet?.cards||[]).map(c=>({id:c.id,verdict:'保留',basis:'新选择',quote:c.body,action:'检查设备',effect:'确认可以联络'}))}):'{"notes":[]}';
+            const base={model:'local-fixture',usage:{prompt_tokens:1,completion_tokens:1},elapsedMs:1};
+            if(!stream) return {...base,choices:[{message:{role:'assistant',content:output},finish_reason:'stop'}]};
+            await frame.evaluate(([id,text])=>window.beta6Streams.get(id).enqueue(new TextEncoder().encode(
+                'data: '+JSON.stringify({choices:[{delta:{content:text},finish_reason:null}]})+'\n\ndata: [DONE]\n\n')),[id,output]);
+            return {...base,output,firstDelta:1};
+        }
         const opts={model:'deepseek-flash',thinking:{type:'disabled'},messages,stream,max_tokens:Math.min(4096,max_tokens||1000),temperature:0};
         if (stream) opts.stream_options={include_usage:true};
         const response=await fetch('https://api.deepseek.com/chat/completions',{method:'POST',redirect:'error',
@@ -54,7 +78,7 @@ module.exports=async function({page,frame,setStage,result}) {
         await deliver(decoder.decode());
         return {model,usage,output,elapsedMs:performance.now()-start,firstDelta};
     });
-    await frame.evaluate(async scenario=>{
+    await frame.evaluate(async ({scenario,suite13})=>{
         const app=await import('/script.js'),{oai_settings}=await import('/scripts/openai.js'),c=window.fx(),ch=c.characters[c.characterId];
         const player=scenario.player||'小禾', actor=scenario.character||'芦青';
         app.setUserName(player);app.setCharacterName(actor);ch.name=ch.data.name=actor;
@@ -72,10 +96,22 @@ module.exports=async function({page,frame,setStage,result}) {
         window.fetch=async(input,init)=>{
             if(String(input)!=='/api/backends/chat-completions/generate') return old(input,init);
             const dto=JSON.parse(init.body),messages=dto.messages;
-            const kind=messages.map(m=>m.content).join('\n').match(/【叙笺·(候选|审卡|记事|核证|现场)】/)?.[1]||'正文';
+            const prompt=messages.map(m=>typeof m.content==='string'?m.content:
+                (Array.isArray(m.content)?m.content.map(part=>part.text||'').join('\n'):'')).join('\n');
             const stream=!!dto.stream;
-            const rec={stage:parent.result.stage,kind,messages,at:Date.now(),stream};parent.result.requests.push(rec);
-            const id=++serial,args={id,messages,max_tokens:dto.max_tokens||dto.max_completion_tokens||1000,stream};
+            const enMarkers=[['[Storyleaf · Candidates]','候选'],['[Storyleaf · Review]','审卡'],
+                ['Select source fragments that this viewer actually witnessed or heard.','现场'],
+                ['Extract durable story changes.','记事'],['Verify individual records against actual source messages.','核证']];
+            const kind=prompt.match(/【叙笺·(候选|审卡|记事|核证|现场)】/)?.[1] ||
+                enMarkers.find(([mark])=>prompt.includes(mark))?.[1] || (suite13 && !stream?'未识别任务':'正文');
+            if(scenario.canary && prompt.includes(scenario.canary)) {
+                parent.result.requests.push({stage:parent.result.stage,kind,blockedCanary:true,at:Date.now(),stream});
+                throw Error('Synthetic privacy marker reached an outbound packet; the test blocked transmission.');
+            }
+            const requestedTokens=dto.max_tokens||dto.max_completion_tokens||1000;
+            const rec={stage:parent.result.stage,kind,messages,at:Date.now(),stream,wireMaxOutputTokens:Math.min(4096,requestedTokens)};
+            parent.result.requests.push(rec);
+            const id=++serial,args={id,messages,max_tokens:requestedTokens,stream};
             if(!stream){
                 const answer=await parent.fictionalBeta6(args);
                 Object.assign(rec,{output:answer.choices[0].message.content,elapsedMs:answer.elapsedMs,model:answer.model,usage:answer.usage});
@@ -87,17 +123,23 @@ module.exports=async function({page,frame,setStage,result}) {
                     .finally(()=>window.beta6Streams.delete(id));
             }}),{headers:{'content-type':'text/event-stream'}});
         };
-    },scenario);
+    },{scenario,suite13:/^(?:v1[34]|nearby)-/.test(name)});
     async function generate(stage) {
         await setStage(stage);
         const record=await frame.evaluate(async()=>{
             const start=performance.now(),box=document.querySelector('#tw-cards');
             let first=null;
-            const watch=new MutationObserver(()=>{if(first===null && box.querySelector('.tw-card')) first=performance.now()-start;});
+            const oldCards=new Set(box.querySelectorAll('.tw-card'));
+            const watch=new MutationObserver(()=>{
+                if(first===null && [...box.querySelectorAll('.tw-card')].some(card=>!oldCards.has(card))) first=performance.now()-start;
+            });
             watch.observe(box,{childList:true});
             try {
                 await document.querySelector('#tw-generate').onclick();
-                return {firstMs:first,allMs:performance.now()-start,status:document.querySelector('#tw-card-status').textContent,
+                const now=[...box.querySelectorAll('.tw-card')];
+                return {firstMs:first,allMs:performance.now()-start,newCards:now.filter(n=>!oldCards.has(n)).length,
+                    receipt:document.querySelector('#tw-batch-receipt')?.textContent||'',
+                    timing:document.querySelector('#tw-timing ol')?.textContent||'',status:document.querySelector('#tw-card-status').textContent,
                     error:document.querySelector('#tw-run-error').textContent,cards:[...box.querySelectorAll('.tw-card')].map(n=>({title:n.querySelector('h3,strong').textContent,body:n.querySelector('p,span').textContent}))};
             }finally{watch.disconnect();}
         });

@@ -1,41 +1,45 @@
 # Storyleaf · 叙笺
 
-[简体中文](README.md) · [Download v1.1](https://github.com/wu702/Storyleaf/releases/tag/v1.1) · [Installation and first use](INSTALL.en.md)
+[简体中文](README.md) · [Download v1.2](https://github.com/wu702/Storyleaf/releases/tag/v1.2) · [Installation and first use](INSTALL.en.md)
 
-Storyleaf helps you write your side of a one-to-one SillyTavern or TauriTavern story. When a scene stalls, draft a few possible replies, edit one in the original composer and send it in your own words. When you return to a place later, you can look up who you met, which way you went and the message that established it.
+Storyleaf helps you write your side of a one-on-one story in SillyTavern or TauriTavern. Type and send a message as usual, and the character's next reply can draw on relevant experiences they know about. When you want a few ways to continue, open **Draft replies**, insert a suggestion into the original composer, edit it and send.
 
-## Character replies remember your own typed turns, too
+## One door, two viewpoints
 
-In a chat managed by Storyleaf, type a message in the original composer and press the host's Send button. Before the host generates the normal character reply, Storyleaf selects relevant earlier passages, verified experiences and recent changes that the replying character could know. The host still supplies the character's identity, preset and formatting. Completed exchanges can become evidence for later turns. Editing or regenerating a message invalidates evidence unique to the replaced text. You can use this throughout a chat without ever opening Draft replies.
+Robin is visiting Pine House for the first time. From the foyer, Robin can see a wooden door to the west, a bench and a coat rack. Approaching the door, knocking and trying the handle are all possible. Mira lives here and recognizes her parents’ room. Whether the door opens now is a separate fact for both of them.
 
-In a real-model test using a fictional story, Wren and Nico had walked through the East Gallery from the Clock Room. When Nico later reported that the gate was bolted, the character request carried Wren's earlier journey and Nico's new observation separately. Wren replied, “We came through here from the Clock Room, but I only know it from that side. I don't know another way.” The model can still overlook a detail; Memory links back to the source message so you can check it.
+Open **Map** above the composer and choose a **Viewpoint**. The first screen shows the story position, compass, nearby objects and exits. Select a door to inspect what that person knows about it. Both player drafts and character replies can use the same scene from their respective viewpoints.
 
-## Write your first reply
+<a href="docs/images/map-guest-mobile-en.png"><img src="docs/images/map-guest-mobile-en.png" width="350" alt="Mobile view of the fictional foyer. Robin sees a west-facing wooden door, a bench and a coat rack. Access is unconfirmed."></a>
 
-1. Open a new solo chat, or one already managed by Storyleaf. Select the book above the composer to draft a reply. You can start from the character's opening message.
-2. Add an optional direction such as “Ask for directions and leave the shopkeeper's answer open.” Generate suggestions, then insert a card at the cursor. Edit it and use the host's normal Send button. On a phone the drawer folds away after insertion.
-3. Use **Reply cue** to guide a later character reply. Open the drawer for candidate settings and language. The interface can follow the host or use English or Simplified Chinese. Changing the interface language leaves the language of your story in your hands.
+<details>
+<summary>See how the same foyer looks on Mira’s desktop map</summary>
 
-Automatic point of view waits for a completed exchange and looks for narration written by the player. You can choose a voice manually or keep drafting dialogue straight away. Reviewed cards become available as they pass. Settings show the last batch's timing, refill count and status.
+The west door is in the same position and now carries the name “Parents’ room.” Open **Route source** to trace the record.
 
-![English Storyleaf 1.1 interface](docs/images/storyleaf-1.1-en.png)
+[![Desktop view of the fictional foyer. Mira recognizes her parents’ room. Both viewpoints show the same nearby furniture and door access.](docs/images/map-resident-desktop-en.png)](docs/images/map-resident-desktop-en.png)
 
-## What each character knows
+</details>
 
-| In Memory | What you can look up |
-| --- | --- |
-| Scene | The immediate situation, people and objects in view, and recent events. |
-| People | People this viewpoint encountered or heard about, evidence of a meeting, relationships and the last known sighting. |
-| Places & routes | Current location, previous visits, places mentioned in conversation, routes taken and changes to a passage. |
-| Plans & dates | Promises, their participants, conditions, timing and later outcomes. |
+## Explore a map and its original artwork
 
-A shop's back gate may have been open yesterday. If only the shopkeeper sees it bolted today, the player could still walk to it. Once the player sees the boards, the next suggestion can take the closure into account. Open the source message to check a detail. Replacing, editing or deleting the source makes Storyleaf reconsider the memories that depend on it.
+- **Walk or browse.** North stays up and east stays right. A door can have a side, a corridor can have an axis, and an entrance can connect at its middle or end. Stairs connect floors. A passage with an unknown bearing remains in the exit list. Open **Explore map** to select a place, layer, floor or building. **Viewing** shows where you are looking. **Return to story position** brings you back to the character.
+- **People and objects.** When characters split up, **Memory → Scene** shows the people the current viewpoint can confirm are together. **Last confirmed** keeps earlier sightings traceable. Expand the objects in a room to see descriptions such as “against the west wall” or “on the lower shelf.” Putting something away updates that object. A box that explicitly blocks a doorway can also change the status of that exit.
+- **Player reference map.** Browse geography from the character’s primary and additional worldbooks, selected global books, chat and persona bindings, and a character card’s embedded book. Disabled, alternative and inapplicable layouts appear under **Other map states**. Each character learns through familiarity, first-hand observation, reports and maps read in the story. Opening the player reference changes the view only.
+- **Original maps.** When a bound book includes supported map artwork, expand **Original maps** in the player reference. Switch pages, fit to width, zoom, or pan at actual size to read the labels. To use your own image and place pins, open **Manage base map** in the reference view. PNG, JPEG and WebP are supported.
 
-## Using Storyleaf with the host
+A worldbook can describe the layout in plain prose. “Cedar House / first floor: foyer, lounge and study. The north door of the foyer opens onto an east-west corridor. At the east end of the east-west corridor, the north exit opens into the study.” This gives the map a floor, a door side, a corridor axis and an attachment point. If the story establishes only that someone reached the house, the house is the most precise position shown.
 
-- Connect a supported Chat Completions provider in the host. Character replies use the host's character identity, preset and effective overrides. Player suggestions use applicable writing and formatting instructions. Drafting, reviewing and extracting evidence can use model tokens.
-- A one-off exception and an explicitly changed decision have different implications. Witnessed events, reported claims and private thoughts have different audiences. Model judgments can still be wrong; edit a suggestion or inspect the cited passage when continuity matters.
-- Several people can appear in a solo story. Native group chats and previously unmanaged conversations stay outside the extension's scope.
-- Mark author-only material with `[叙笺作者私密]…[/叙笺作者私密]`. World-info comments can restrict an entry to named readers, for example `[叙笺知情:Wren|Mara]`. Apply restrictions at each source that contains a secret.
+## Write a reply
 
-[Installation and rollback](INSTALL.en.md) · [Release notes](RELEASES.md) · [Acceptance and reproduction](QA.md) · [Credits and licensing](THIRD_PARTY.md)
+1. Open a new solo chat or continue one already managed by Storyleaf. Open the book above the composer, choose **Follow the scene**, and generate suggestions. You can give this batch a direction such as “Ask who uses the room beyond the door.”
+2. Choose **Insert** to place a draft at the cursor. Edit it and send it with the host’s normal button. A turn you type yourself also uses the relevant evidence for the player and the replying character.
+3. Open **Reply cue** to guide a later character reply. In **Memory**, inspect commitments, character developments and their source messages. After editing, deleting or regenerating a message, revisit the positions, routes or memories it supported.
+
+In **Settings**, choose English, Simplified Chinese or the host language. You can also set the number and length of drafts, adjust writing style and inspect timing under **Last run**. Narration and the way the player addresses another character have separate controls in each chat. The interface language and the story language are independent.
+
+## Hosts and models
+
+Storyleaf targets ordinary one-on-one Chat Completions chats in SillyTavern 1.19.1 and TauriTavern 2.5.1. A solo story can include a supporting cast. Character replies use the host's character, preset and connection. Drafts, scene reading and memory tasks default to that connection and can use a separate OpenAI-compatible endpoint in Storyleaf settings. Requests count towards the selected provider’s usage. When a passage is ambiguous or a model gets an action wrong, follow the source message and edit the draft.
+
+[Install, upgrade and roll back](INSTALL.en.md) · [Release notes](RELEASES.md) · [Acceptance and reproduction](QA.md) · [Changelog](CHANGELOG.md) · [Credits and licenses](THIRD_PARTY.md)

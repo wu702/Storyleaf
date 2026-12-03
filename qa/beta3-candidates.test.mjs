@@ -115,7 +115,7 @@ test('same inspect-then-inquire route across a refill is duplicate despite diffe
     const result=await candidates(async(system,data)=>{
         if(!data.cards){draftInputs.push(data);return {cards:rounds.shift()};}
         reviewInputs.push(data);
-        assert.match(system,/逐张只读正文/);
+        assert.match(system,/逐张审可见标题和正文/);
         return {decisions:data.cards.map(c=>({id:c.id,verdict:'保留',basis:'新选择',quote:c.body,action:c.title,effect:c.body.slice(0,15),sameAs:''}))};
     },scene,prefs('3'),()=>{},list=>counts.push(list.length));
     assert.deepEqual(counts,[2,3]);

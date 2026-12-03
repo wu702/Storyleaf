@@ -49,6 +49,8 @@ test('旧地点同批按原楼和起始位置排序；事件、传言不会取�
     commit(end,[{source:leaving.id,quote:leaving.text,mode:'event',spatial:{type:'visit',place:'温室',movement:'depart'}}]);
     assert.deepEqual(map('当前位置'),[]);
     c.chat[leaving.index].mes='Iris在温室门口停下。';s.reconcile(leaving.index);
+    assert.equal(map('当前位置')[0].spatial.place,'温室门口');
+    c.chat[leaving.index].mes='Iris打算在温室门口停下。';s.reconcile(leaving.index);
     assert.equal(map('当前位置')[0].quote,last);
     s.toggleNote(owner,notes[1].id);assert.equal(map('当前位置')[0].quote,first);
     s.reset();assert.equal(map('当前位置')[0].quote,first);
@@ -78,7 +80,7 @@ test('已知的双向通路才可组成可行归路；封闭修订、知情人�
     assert.match(body+turn.setup.expression,/bolted shut/);
     assert.match(body+turn.setup.expression,/未见过的近道/);
     const bad=await wrap('I walk through the North Stair and cross to the Mill.');
-    assert.deepEqual(bad.result.keep,[]);assert.ok(bad.calls.filter(x=>x.data.cards).every(x=>x.prompt.includes('地标')));
+    assert.deepEqual(bad.result.keep,[]);assert.ok(bad.calls.filter(x=>x.data.cards).every(x=>x.prompt.includes('landmark')));
     assert.equal((await wrap('I ask whether the North Stair has reopened.')).result.keep.length,1);
     assert.equal((await wrap('I head back to the Basin by the east windows.')).result.keep.length,0);
     s.toggleNote(close,changed.id);assert.equal(map('路线与通行')[0].display,'已通行');

@@ -1,12 +1,12 @@
 {
-  "display_name": "叙笺 · Storyleaf v1.1",
+  "display_name": "叙笺 · Storyleaf v1.2",
   "loading_order": 110,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "css": "style.css",
   "author": "Storyleaf contributors",
-  "version": "1.1",
+  "version": "1.2",
   "auto_update": false,
   "generate_interceptor": "storyleafPerspectiveGuard"
 }

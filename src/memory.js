@@ -1,5 +1,5 @@
 import {witnessedTransfers} from './transfer.js';
-import {delegatedSpeaker,groundDelegatedAudience,witnessDisclosure,literalSpeech,playerDeclaration} from './attribution.js';
+import {delegatedSpeaker,groundDelegatedAudience,witnessDisclosure,literalSpeech,playerDeclaration,thoughtSpans} from './attribution.js';
 import {stage} from './exchange.js';
 import {kinds,hash} from './state.js';
 import {completeUtterance} from './situation.js';
@@ -8,13 +8,21 @@ import {isOpenObligation,linkObligation,openReturnItem,proposedChange} from './o
 import {spatialMetadata,spatialInstruction} from './geography.js';
 import {observedPlaces} from './spatial-observations.js';
 import {normalizeCast,castInstruction,literalCast} from './cast.js';
+import {taskLanguage} from './task-language.js';
+import {extractionInstruction,reviewInstruction,memoryTerms} from './memory-language.js';
 
 const impacts=new Set(['后续选择','知情','边界','归属','未完事项','进度']);
 const routine=/^(?:你好|您好|早安|晚安|早上好|晚上好|点(?:了点|点)?头|挥(?:了挥)?手|转过身|笑了笑)[。！.!]?$/u;
-function keepEvidence(n) {
+const speechWithConsequences=/口令|暗号|密码|禁止|不许|只许|请把|记得.{0,16}(?:还|交|带)|(?:明早|明晚|今晚|后天).{0,16}(?:还|交|见|等)|归还|我(?:答应|保证|决定)|我听说|告诉我|跟我说|托付|谁也别说|由你选|\b(?:passcode|password|pledge|promise|decided|forbid|entrust|tomorrow|tonight|told me|heard that|your choice)\b/iu;
+function keepEvidence(n,selected=false) {
     if (n.cast?.length || (n.spatial && (n.spatial.type!=='place' || n.mode==='state' || n.impact))) return true;
     const plain=n.quote.replace(/^[“「"]|[”」"]$/gu,'').trim();
     if (n.revises || n.phase || n.wordingBasis) return true;
+    if (n.kind==='发言') {
+        if (routine.test(plain)) return !!n.impact;
+        return selected || !!n.impact || n.retention==='持续' ||
+            ['私下','贴耳','当面回答'].includes(n.condition) || speechWithConsequences.test(plain);
+    }
     if (n.kind==='行动' && n.knowledge==='直接见闻' && /亲眼(?:看见|看到|目睹)|亲手(?:发现|验明|查清)|saw for (?:my|her|him)self/iu.test(plain)) return true;
     if (['地点','行动','发言'].includes(n.kind) && (routine.test(plain) || stage.test(plain))) return !!n.impact;
     return !(['行动','地点'].includes(n.kind) && !n.impact && n.mode==='event' && !n.dependsOn.length);
@@ -97,15 +105,22 @@ function grounded(raw, sources, previous = [], collect = false) {
         if (r.kind === '发言' && !speaker) throw Error('发言缺少说话人');
         if (collect && r.kind!=='发言' && subject===source.name && delegatedSpeaker(sources,source) &&
             /(?:^|[，。！？\s])(?:我|我们|这边)/u.test(quote) && !quote.includes(source.name)) throw Error('代写者的自述归错人物');
-        // An omitted list on an independently verified observation does not make
-        // every retrieved memory a premise. Keep the conservative fallback for
-        // inferred and inherited material, and retain explicit dependencies.
         const expressedIntent=r.kind==='意图' && r.mode==='state' && r.known.length===1 && r.known[0]===subject &&
             quote.startsWith(subject) && /(?:心里|心中)(?:有了打算|打算|决定)|(?:打算|决定)等/u.test(quote);
-        const standalone=collect && r.basis!=='累积' &&
+        const at=r.quoteStart??source.text.indexOf(quote);
+        const ownThought=['判断','心事','情绪','意图'].includes(r.kind) && thoughtSpans(source).some(part=>
+            part.known.includes(subject) && ((part.start<=at && at+quote.replace(/[.。!?！？]+$/u,'').length<=part.start+part.quote.length) ||
+            (at<=part.start && part.start+part.quote.length<=at+quote.length)));
+        const standalone=r.basis!=='累积' &&
             (r.knowledge==='直接见闻' || r.basis==='明示') &&
-            (r.mode==='event' || r.basis==='明示' || expressedIntent || (r.kind==='判断' && revises));
-        const dependsOn=r.dependsOn ?? (issue?[]:standalone?(revises?[revises]:[]):previous.map(n=>n.id));
+            (r.mode==='event' || r.basis==='明示' || expressedIntent || (r.kind==='判断' && revises) ||
+            (r.mode==='state' && r.slot && quote.includes(subject)));
+        // Retrieved records are candidates, never an implied conjunction. The
+        // utterance of a thought can be witnessed by its owner independently
+        // of whether its proposition is true.
+        if (r.dependsOn==null && previous.length && !revises && !issue && !standalone && !ownThought &&
+            (r.basis==='累积' || r.knowledge==='猜测' || (collect && r.mode==='state'))) throw Error('依赖缺少证据');
+        const dependsOn=r.dependsOn ?? (revises?[revises]:[]);
         if (!Array.isArray(dependsOn) || dependsOn.length>48 || !dependsOn.every(id=>prior.has(id))) throw Error('依赖缺少证据');
         const parent=revises && previous.find(n=>n.id===revises && n.kind===r.kind && n.subject===subject);
         const slot=r.kind==='事项'?topic:bounded(r.slot??'',120) || (r.kind==='判断' && parent?parent.slot:'') ||
@@ -313,6 +328,7 @@ export async function extract(ask, recent, sources, previous, guard,submittedTo)
     const greeting=/^[“「"]?(?:你好|您好|(?:早上|上午|中午|下午|晚上)好|早安|晚安|hello|good (?:morning|afternoon|evening))[。！.!]?[”」"]?$/iu;
     if(sources.length && sources.every(r=>greeting.test(r.text.trim()))) return {notes:[],rejected:0};
     const pool=previous.slice(-48);
+    const english=taskLanguage(sources.map(row=>row.text))==='en';
     const sourceKeys=new Map(sources.map((row,i)=>[row.id,'S'+(i+1)]));
     const priorKeys=new Map(pool.map((note,i)=>[note.id,'P'+(i+1)]));
     const sourceIds=new Map([...sourceKeys].map(([id,key])=>[key,id]));
@@ -323,14 +339,14 @@ export async function extract(ask, recent, sources, previous, guard,submittedTo)
     const anchors=witnessedTransfers(sources,pool);
     const inputs=sources.map((source)=>{
         const {id,name,text,user,narration}=source;
-        const floor={id:sourceKeys.get(id),name,text,role:user?'玩家':'角色',narration};
+        const floor={id:sourceKeys.get(id),name,text,role:english?(user?'player':'character'):(user?'玩家':'角色'),narration};
         if (user && anchors.some(a=>a.source===id) && /第[一二三四五六七八九十\d]+声钟(?:还|尚)?(?:未|没)响/u.test(text.replace(quotations,''))) {
-            floor.timing='优先记本楼真实发生的交接时间。第一条单列 kind=时间、mode=state、subject=现场钟次、slot=现场钟次，source 填本楼编号。引文覆盖原文明确尚未响的完整钟次，并在 value 联系同楼发生的到场或交接。只用明确给出的时间边界。';
+            floor.timing=english?'Record the witnessed handoff and the complete exact clock boundary as a separate time/state with this source. Only use the stated time.':'优先记本楼真实发生的交接时间。第一条单列 kind=时间、mode=state、subject=现场钟次、slot=现场钟次，source 填本楼编号。引文覆盖原文明确尚未响的完整钟次，并在 value 联系同楼发生的到场或交接。只用明确给出的时间边界。';
         }
         const writtenAs=delegatedSpeaker(sources,source);
         if (writtenAs) {
             floor.writtenAs=writtenAs;
-            floor.attribution='name 是楼作者。本楼代写 '+writtenAs+'。如果这次回答说出了一件已获知的事及其来源，只记一条本轮发言，即使其内容曾在别楼提过。先填写 "source":"'+floor.id+'" 和本楼自己的连续 quote，再填 speaker、target；第一人称归实际开口者。报道旧话时原说者没有在本楼重新开口。听者看同场称呼、实际听见或前楼点名谁向谁发问。只有“你”、楼作者身份或被提到的人时，target=""，known 只填说者。输出前核对每条都写 source。';
+            floor.attribution=english?'The author is named in name; the actual writer speaks as '+writtenAs+'. Reported words are not a new utterance by their original speaker. Quote this message exactly. Only include listeners directly supported by the exchange.':'name 是楼作者。本楼代写 '+writtenAs+'。如果这次回答说出了一件已获知的事及其来源，只记一条本轮发言，即使其内容曾在别楼提过。先填写 "source":"'+floor.id+'" 和本楼自己的连续 quote，再填 speaker、target；第一人称归实际开口者。报道旧话时原说者没有在本楼重新开口。听者看同场称呼、实际听见或前楼点名谁向谁发问。只有“你”、楼作者身份或被提到的人时，target=""，known 只填说者。输出前核对每条都写 source。';
         }
         return floor;
     });
@@ -340,13 +356,17 @@ export async function extract(ask, recent, sources, previous, guard,submittedTo)
     const deadlines=grounded({notes:explicitDeadlines(sources,pool,exact).slice(0,12)},sources,pool,true).notes;
     const stages=grounded({notes:explicitReturnStages(sources,pool,exact,anchors).slice(0,12)},sources,pool,true).notes;
     const authors=[...new Set(sources.map(r=>r.name))];
-    const moves=sources.flatMap((row,i)=>observedPlaces(row,authors,sources[i-1]));
-    const durableExact=[...exact.filter(keepEvidence),...stages,...grounded({notes:literalCast(sources).slice(0,12)},sources,pool,true).notes,
+    // Simple room presence is replayed directly from its source. Keep the
+    // durable route/departure evidence used by older journal and travel tools.
+    const moves=sources.flatMap((row,i)=>observedPlaces(row,authors,sources[i-1])).filter(n=>
+        n.spatial.type==='route' || n.spatial.movement==='depart' || n.spatial.type==='position' &&
+            /到达|抵达|走到|回到|来到|位于|站到了|\b(?:arriv\w*|reach\w*|return\w* to|is now at)\b/iu.test(n.quote));
+    const durableExact=[...exact.filter(n=>keepEvidence(n)),...stages,...grounded({notes:literalCast(sources).slice(0,12)},sources,pool,true).notes,
         ...grounded({notes:moves.slice(-12)},sources,pool,true).notes];
     const spoken=exact.map(n=>({source:sourceKeys.get(n.source),quote:n.quote,speaker:n.speaker,target:n.target,known:n.known}));
-    const data={prior,sources:inputs,...(spoken.length?{spoken}:{})};
+    const data={prior:english?prior.map(n=>memoryTerms(n,true)):prior,sources:inputs,...(spoken.length?{spoken}:{})};
     const schema='只返回 {"notes":[...]} JSON。每条先填 source（S1、S2 等）、连续原文 quote、known（至少一个有据知情者），再填 kind、mode、subject、value、knowledge；kind 限 '+[...kinds].join('/')+'，mode 限 state/event/end/correction，knowledge 限 世界事实/直接见闻/当面转告/说者声称/猜测。发言用 speaker=真正开口者，target=实际听者，听者未明留空。长期变化必填 basis=明示或累积。其他按需填 speaker、target、condition、slot、matter、dimension、permission、retention、dependsOn、revises。引用已给的笔记只用 P 编号；同楼原文是 quote，无需放入 dependsOn。';
-    const raw=await ask([
+    const raw=await ask(english?extractionInstruction:[
         '【叙笺·记事】本轮现场另有短期原文。地点、行动、问候需有具体后效才能保留，impact 取 后续选择/知情/边界/归属/未完事项/进度；普通布景不给 impact。只提取会改变以后选择、知情、权限、关系或进度的事实；普通问答、点头、重复提及和布景可略过。没有长期变化返回空数组。重要原话、披露和关键决定可独立保留。最多10条，不凑数。',schema,
         castInstruction,spatialInstruction,
         spoken.length && 'spoken 已有确切说者，无需重抄。另取其中明确的偏好、信任、托付、边界、许可和留给玩家的选择。本人已作出的决定记意图或相关持续档案，保留具体事项及条件；抉择只用于仍留给对方的选项。',
@@ -365,7 +385,8 @@ export async function extract(ask, recent, sources, previous, guard,submittedTo)
         const start=n.quoteStart??row.text.indexOf(quote);
         return exact.find(s=>s.source===row.id && start>=s.quoteStart && start+quote.length<=s.quoteStart+s.quote.length);
     }
-    function expand(rawNote) {
+    function expand(proposal) {
+        const rawNote=memoryTerms(proposal);
         const reference=Array.isArray(rawNote?.revises) && rawNote.revises.length===1?rawNote.revises[0]:rawNote?.revises;
         const n={...rawNote,source:sourceIds.get(rawNote?.source)??rawNote?.source,
             revises:priorIds.get(reference)??reference};
@@ -433,6 +454,8 @@ export async function extract(ask, recent, sources, previous, guard,submittedTo)
         (n.slot===a.slot || (n.subject===a.subject && /持有|保管|归属/u.test(n.slot||'')))) &&
         !literal.some(a=>{
             if (n.kind!=='发言' || n.source!==a.source || !n.quote || typeof n.quote!=='string') return false;
+            if ((impacts.has(n.impact) || n.wordingBasis || n.retention==='持续') && n.speaker===a.speaker &&
+                n.target===a.target && n.known?.every(who=>a.known.includes(who))) return false;
             const source=sources.find(s=>s.id===n.source);
             const at=n.quoteStart??source.text.indexOf(n.quote);
             if (at<0 || at+n.quote.length<=a.quoteStart || at>=a.quoteStart+a.quote.length) return false;
@@ -455,7 +478,7 @@ export async function extract(ask, recent, sources, previous, guard,submittedTo)
     const verified=grounded({notes:expanded},sources,pool,true);
     const notes=verified.notes.filter(n=>n.known.every(who=>!['*','@ledger',...knowledgeKinds].includes(who)));
     const rejected=verified.rejected+verified.notes.length-notes.length;
-    const checkJournal=spoken.some(s=>/喜欢|爱喝|最爱|习惯|每次|讨厌|嫌|禁忌|信你|不.{0,5}信|信任|托付|只许|不许|不要|不得|可以|愿意|靠近|坐近|你选|你定|由你/u.test(s.quote));
+    const checkJournal=spoken.some(s=>/喜欢|爱喝|最爱|习惯|每次|讨厌|嫌|禁忌|信你|不.{0,5}信|信任|托付|只许|不许|不要|不得|可以|愿意|靠近|坐近|你选|你定|由你|\b(?:prefer|favourite|favorite|usually|always|hate|detest|trust|entrust|allow|forbid|only you|your choice|you decide)\b/iu.test(s.quote));
     const checkIssue=exact.some(s=>/^(?:烦请|劳烦|务必|请(?:把|将|在|于|替|帮)|我(?:答应|保证)|取消(?:委托|任务)|please (?:deliver|return)|I promise)/iu.test(s.quote) &&
         ![...stages,...notes].some(n=>n.kind==='事项' && n.source===s.source && s.quote.includes(n.quote)));
     if (!notes.length && !checkJournal && !checkIssue) return {notes:withDeadlines(durableExact,deadlines),rejected};
@@ -473,7 +496,11 @@ export async function extract(ask, recent, sources, previous, guard,submittedTo)
     const reviewData={sources:data.sources,prior:[...new Set([...prior.filter(n=>priorUsed.has(n.id)),...priorJournal])]
         .map(n=>n.kind==='事项'?{...n,quote:pool.find(old=>priorKeys.get(old.id)===n.id)?.quote}:n),notes:reviewNotes,
         ...(checkJournal || checkIssue?{spoken}:{})};
-    const review=await ask([
+    if(english) {
+        reviewData.prior=reviewData.prior.map(n=>memoryTerms(n,true));
+        reviewData.notes=reviewData.notes.map(n=>memoryTerms(n,true));
+    }
+    const review=await ask(english?reviewInstruction(checkJournal,checkIssue,confirm):[
         '【叙笺·核证】逐条对照原文，返回 JSON {"keep":[通过的 checkId],"add":[]}。若玩家楼的叙述明确发生了到离、时间跨班、物品易手、职责或未完约定却漏记，可在 add 补至多三条同格式现场记录。该类补记的 quote 必须是玩家楼对白外连续原文，known 只列原文有据的亲历者，dependsOn=[]。',
         checkJournal && '另查 spoken 中的明确人物状态和选择是否漏记。在 add 补至多四条，依次核对信任或不再信任、具体托付、许可或禁令、当面给出的选择、明示偏好。分别立条，不能只保留“发言”。source、known 沿用对应 spoken，quote 取同一段内的连续原文，明示用 mode=state、basis=明示、dependsOn=[]。关系 subject/speaker=开口者，target=听者，填 dimension、稳定的 matter、许可限制 permission 和原文明示的 condition；选择 subject=有决定权的听者、target=开口者、kind=抉择、mode=state、matter=要决定的事。已经有通过条目的事项勿重加。勿把请求、推测、虚构举例或临时动作升级成关系或偏好。',
         checkIssue && '若 spoken 中有明确委托或承诺尚未登记，可在 add 补 kind=事项、mode=state、topic、phase、source、quote、subject、target、value、known。限这些原句证实的任务，说听双方及阶段分别核对，题材和行动取自原文。',
@@ -511,7 +538,7 @@ export async function extract(ask, recent, sources, previous, guard,submittedTo)
     const restored=grounded({notes:[...recovery,...recoveredJournal,...recoveredIssues].map(n=>({...n,dependsOn:[]}))},sources,pool,true);
     const unique=new Set();
     const accepted=[...durableExact,...kept,...restored.notes].filter(n=>{
-        if (!keepEvidence(n)) return false;
+        if (!keepEvidence(n,kept.includes(n) || restored.notes.includes(n))) return false;
         const key=JSON.stringify([n.source,n.quoteStart,n.quote,n.kind,n.subject,n.target,n.slot,n.phase,
             n.condition,[...n.known].sort(),n.permission,n.revises,n.matter,n.dimension,n.knowledge,
             [...n.dependsOn].sort(),n.mode,n.speaker,n.basis,n.wordingBasis,

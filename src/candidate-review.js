@@ -1,5 +1,90 @@
 import {witnessedTransfers} from './transfer.js';
 
+const sourceFields=['utterance','fragment','fact','original','gist'];
+const wordSplitter=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'word'}):null;
+const stopWords=new Set(['this','that','there','what','with','would','could','please','about','your','have','the','you','and','我','你','可以','那个','这个','什么','我们']);
+function terms(text) {
+    const lower=String(text).toLowerCase();
+    const words=wordSplitter?[...wordSplitter.segment(lower)].filter(t=>t.isWordLike).map(t=>t.segment):
+        lower.match(/\p{Script=Han}|[a-z]+/gu)||[];
+    return new Set(words.filter(w=>!stopWords.has(w) && (w.length>1 || /\p{Script=Han}/u.test(w))));
+}
+function relevance(text,wanted) {
+    return [...terms(text)].reduce((score,word)=>score+(wanted.has(word)?Math.min(5,word.length):0),0);
+}
+// Send exact excerpts from the player's admitted evidence. A disconnected prefix
+// and suffix must never look like one continuous quotation.
+function excerpt(text,wanted,limit) {
+    if (!text || text.length<=limit) return text;
+    const clauses=text.match(/[^。！？.!?\n]+[。！？.!?]?/gu)||[text];
+    const best=clauses.reduce((a,b)=>relevance(b,wanted)>relevance(a,wanted)?b:a).trim();
+    if (best.length<=limit) return best;
+    const lower=best.toLowerCase();
+    const hit=[...wanted].sort((a,b)=>b.length-a.length).map(w=>lower.indexOf(w)).find(i=>i>=0)??0;
+    const start=Math.max(0,Math.min(best.length-limit,hit-Math.floor(limit/3)));
+    return best.slice(start,start+limit);
+}
+function profileExcerpt(text,wanted,limit) {
+    if(!text || text.length<=limit) return text||'';
+    const parts=text.split(/(?<=[。！？.!?])|\n/u).map(s=>s.trim()).filter(Boolean);
+    const identity=/^(?:[-*]\s*)?(?:性别|年龄|称谓|代词|姓名|职业|身份|作者定案|gender|age|pronouns?|name|occupation|identity|author decision)\s*[:：]/iu;
+    const fixed=parts.filter(s=>identity.test(s)).map(s=>excerpt(s,wanted,90));
+    const other=parts.filter(s=>!identity.test(s)).sort((a,b)=>relevance(b,wanted)-relevance(a,wanted));
+    const selected=[];
+    let remaining=limit;
+    for(const line of [...fixed,...other]) {
+        if(remaining<15) break;
+        const part=excerpt(line,wanted,remaining);
+        selected.push(part);remaining-=part.length+1;
+    }
+    return selected.join('\n');
+}
+export function reviewMaterial(material,cards,previous,phrases) {
+    const wanted=terms([material.request,...cards.flatMap(c=>[c.title,c.body])].filter(Boolean).join('\n'));
+    const score=n=>relevance(sourceFields.map(k=>n[k]||'').join(' '),wanted);
+    const rank=rows=>rows.map((n,i)=>({n,i,s:score(n)})).sort((a,b)=>b.s-a.s || b.n.floor-a.n.floor || a.i-b.i);
+    const shorten=n=>Object.fromEntries(Object.entries(n).map(([k,v])=>[k,sourceFields.includes(k)?excerpt(v,wanted,190):v]));
+    const recent=material.latestExchange||[];
+    const lastFloor=Math.max(-1,...recent.map(n=>n.floor));
+    const small=recent.length<=3 && recent.every(n=>sourceFields.every(k=>(n[k]?.length||0)<=190));
+    const selected=small?recent.map((n,i)=>({n,i})):rank(recent).filter(({s,n})=>s || n.floor>=lastFloor-1).slice(0,8);
+    // Preserve the newest observed action in a long turn even if a draft echoes
+    // several older facts. A question is never an affirmative source.
+    const last=recent.findLast(n=>n.floor===lastFloor);
+    if (last && !selected.some(x=>x.n===last)) selected.push({n:last,i:recent.lastIndexOf(last)});
+    selected.sort((a,b)=>a.i-b.i);
+    const {owner,narration,address,subject}=material.playerWriting||{};
+    const view={player:material.player,character:material.character,category:material.category,
+        ...(material.promptLocale?{promptLocale:material.promptLocale}:{}),
+        ...(material.request?{request:material.request}:{}),perspective:material.perspective,
+        ...(owner||narration?{playerWriting:{owner,narration,address,subject}}:{}),
+        latestExchange:selected.map(({n})=>shorten(n)),
+        current:rank(material.current||[]).filter(x=>x.s>0).slice(0,6).map(({n})=>shorten(n)),
+        cards:cards.map(({title,body},i)=>({id:i+1,title,body}))};
+    if (material.persona) view.persona=profileExcerpt(material.persona,wanted,320);
+    if (material.sceneLocation) view.sceneLocation=material.sceneLocation;
+    if (material.authorReference) {
+        const ref=material.authorReference;
+        const world=(ref.world||[]).filter(w=>relevance(w.text,wanted)>0).slice(0,3)
+            .map(w=>({...w,text:excerpt(w.text,wanted,170)}));
+        // ref.character was already restricted by sharedCardFields. Retain the
+        // partner's public identity for pronoun and attribution checks.
+        if (world.length || ref.character) view.authorReference={
+            owner:ref.owner,character:profileExcerpt(ref.character,wanted,210),world};
+    }
+    if (material.travel) {view.travel=material.travel;view.geography=material.geography;}
+    if (previous.length) view.previousOptions=previous.map(c=>({...c,opening:excerpt(c.opening,wanted,230)}));
+    if (phrases.length) view.voiceCheck={owner:material.character,phrases};
+    return view;
+}
+
+const verdictNames={keep:'保留',duplicate:'重复',genre:'分类',conflict:'冲突',agency:'越权',private:'泄底',incomplete:'核证不足'};
+const basisNames={new:'新选择',past:'承接旧事',probe:'试探'};
+export function readReviewLabels(review) {
+    if (!Array.isArray(review?.decisions)) return review;
+    return {...review,decisions:review.decisions.map(d=>d && ({...d,verdict:verdictNames[d.verdict]||d.verdict,basis:basisNames[d.basis]||d.basis}))};
+}
+
 export function groundedPremises(anchors,material) {
     const sources=[...(material.latestExchange||[]),...(material.current||[])];
     return Array.isArray(anchors) && anchors.length>0 && anchors.every(a=>{
@@ -29,6 +114,7 @@ function anchorTouchesDraft(anchor,body,owner) {
 // A malformed judgement never supplies permission to keep that card.
 export function normalizeCandidateReview(review,cards,previous=[],material={}) {
     if (!Array.isArray(review?.decisions)) throw new SyntaxError('审卡缺少判断列表');
+    review=readReviewLabels(review);
     const groups=new Map();
     for (const decision of review.decisions) {
         const id=decision?.id;

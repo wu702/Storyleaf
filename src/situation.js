@@ -51,6 +51,7 @@ export function references(s,viewer,question,before=Infinity,priority=[]) {
         const start=n.quoteStart??r.text.indexOf(n.quote);
         if (start<0 || !r.text.startsWith(n.quote,start) ||
             (n.quoteStart===undefined && r.text.indexOf(n.quote,start+1)>=0)) continue;
+        if (s.sceneAllows?.(r,viewer,start,n.quote.length,before)===false) continue;
         const prior=n.revises && s.visible(n.revises,viewer,before)?s.entry(n.revises)?.note:null;
         const item={id:n.id,kind:n.kind,subject:n.subject,mode:n.mode,knowledge:n.knowledge,
             ...(n.basis?{basis:n.basis}:{}),...(n.impact?{impact:n.impact}:{}),...(prior?{amendsFloor:s.lookup(prior.source)?.index}:{}),

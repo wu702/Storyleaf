@@ -6,35 +6,97 @@ import {perspective} from './perspective.js';
 import {storyStore} from './store.js';
 import {spokenInput} from './attribution.js';
 import {characterSituation} from './situation.js';
-import {storyPrompt,candidateContext,currentScene,writingFrame} from './context.js';
+import {storyPrompt,candidateContext,currentScene,writingFrame,lastingAddress} from './context.js';
 import {candidates} from './candidates.js';
 import {extract} from './memory.js';
+import {memoryCheckpoints,memoryTaskQuery,memoryProof} from './memory-checkpoint.js';
 import {categoryFor} from './genres.js';
 import {protectEditor} from './editor.js';
 import {copyText} from './ui.js';
 import {chartViews} from './journal.js';
-import {languageGuide} from './voice.js';
+import {chatMap} from './chat-map.js';
+import {mountTaskApi} from './custom-api-ui.js';
+import {languageGuide,taskLanguage} from './voice.js';
 
 export function connect(host,ui,input) {
     const store=storyStore(host.context), c=host.context, {el,root}=ui;
     const historyView=perspective(store,host);
-    host.installPerspective?.(historyView);
+    host.installPerspective?.({...historyView,async prepare(...args) {
+        await mapsForTurn(args[0],args[1]);
+        return historyView.prepare(...args);
+    }});
     const life=new AbortController();
+    const closeTaskApi=mountTaskApi(el('version')?.closest?.('.tw-settings-form'),c);
     const editor=protectEditor(input,() => store.active() ? store.current().id : '',life.signal);
     const t=ui.t||((key,values)=>uiText('zh',key,values)), status=ui.status||(text=>text);
     const prefs=() => c().extensionSettings[NS] ??= {category:'context'};
-    let panelPage=0, pageStarts=[null], panelKey='';
+    let panelPage=0, pageStarts=[null], panelKey='',uploadedMap;
     let epoch=0, batch=0, cardRev='', cardList=[], busy=false, retrying=false, timer, story=null, lastStory=null, stopped=null, memJob=null;
     let pendingFill=null, cardError='';
     let cardInfo='', memoryInfo='', storyInfo='', disposed=false;
-    let pausedBackground=null,sceneAbort=null;
+    let pausedBackground=null,sceneAbort=null,mapRefresh=null,mapVersion=0;
+    function clearMapInputs() {
+        mapVersion++;
+        mapRefresh=null;
+        if(store.active()) store.setAuthoredMap?.([],store.current().id);
+    }
+    function refreshMaps(writer,before=Infinity) {
+        if(disposed || !host.mapSources || !store.active()) return;
+        const snap=store.snapshot(),session=snap.session;
+        const people=[...new Set([c().name1,c().name2,writer,el('viewer')?.value].filter(Boolean))];
+        const readers=people.map(viewer=>{
+            const rows=before===Infinity?snap.rows:snap.rows.filter(row=>row.index<before);
+            const visible=rows.slice(-2).flatMap(row=>(snap.notesAt?.(row)||[])
+                .filter(note=>snap.visible(note.id,viewer,before)).map(note=>note.quote));
+            const here=snap.sceneAt?.(viewer,before)?.here;
+            return {viewer,query:[...visible,here?.building,here?.level,here?.place].filter(Boolean).join(' ').slice(-900)};
+        });
+        const key=JSON.stringify([session,c().characters?.[c().characterId]?.avatar,readers]);
+        if(mapRefresh?.key===key) return mapRefresh.promise;
+        const sequence=++mapVersion;
+        const promise=Promise.resolve().then(()=>host.mapSources(readers)).then(sources=>{
+            if(disposed || sequence!==mapVersion || !store.active() || store.current().id!==session) return;
+            if(store.setAuthoredMap(sources,session)) {
+                panelKey='';inject();draw();
+            }
+        }).catch(()=>{
+            if(sequence!==mapVersion) return;
+            mapRefresh=null;
+            if(store.active() && store.current().id===session && store.setAuthoredMap([],session)) {panelKey='';inject();draw();}
+        });
+        mapRefresh={key,promise};
+        return promise;
+    }
+    async function mapsForTurn(writer,before) {
+        let work=refreshMaps(writer,before);
+        while (work) {
+            await work;
+            const latest=mapRefresh?.promise;
+            if(!latest || latest===work) return;
+            work=latest;
+        }
+    }
     const elapsed=t => ((performance.now()-t)/1000).toFixed(1)+' 秒';
     const errorText=e => String(e?.message || '请求失败').slice(0,110);
     let failedSave=null, candidateBatch=null,cardEvidence=null;
-    async function save() {
+    const checkpoints=memoryCheckpoints(store,()=>({user:host.checkpointUser?.(),chat:c().getCurrentChatId?.()}));
+    let lastVerification=-Infinity;
+    async function save(verify=false) {
         const id=store.current()?.id, started=epoch;
+        const pending=checkpoints.included(),chat=c().getCurrentChatId?.();
         try {
             await host.save();
+            if(started===epoch && store.current()?.id===id && pending.length && host.savedMemory &&
+                (verify || pending.length>=6 && performance.now()-lastVerification>15000)) {
+                lastVerification=performance.now();
+                let metadata;
+                try {metadata=await host.savedMemory(chat);} catch {/* A later save or chat reload can still confirm the receipt. */}
+                if(started===epoch && store.current()?.id===id) {
+                    const confirmed=checkpoints.acknowledge(pending,metadata);
+                    if((verify || metadata?.id===id) && confirmed<pending.length) throw Error('尚未读回本线记事');
+                }
+            }
+            if(verify && pending.length && !host.savedMemory) throw Error('宿主暂时无法确认本线记事，已保留回执');
             if (started===epoch && failedSave===id) {failedSave=null;el('save-retry').hidden=true;}
         } catch (error) {
             if (started===epoch && store.current()?.id===id) {
@@ -43,6 +105,14 @@ export function connect(host,ui,input) {
             }
             throw error;
         }
+    }
+    async function confirmOnOpen() {
+        const pending=checkpoints.included(),started=epoch,id=store.current()?.id;
+        if(!pending.length || !host.savedMemory) return;
+        const metadata=await host.savedMemory(c().getCurrentChatId?.());
+        if(disposed || epoch!==started || store.current()?.id!==id) return;
+        const confirmed=checkpoints.acknowledge(pending,metadata);
+        if(metadata?.id===id && confirmed<pending.length) await save(true);
     }
     const foregroundActive=()=>busy || !!story || retrying || document.hidden;
     function wakeBackground() {
@@ -73,6 +143,7 @@ export function connect(host,ui,input) {
         const alerts=[cardError,...[storyInfo,memoryInfo].filter(t=>/失败|未完成|尚未确认存盘/.test(t)).map(t=>t.split(' · 后台第')[0])];
         el('run-error').textContent=alerts.filter(Boolean).map(status).join('　');
         el('pov').value=store.current().playerPov||'follow';
+        if (el('player-address')) el('player-address').value=store.current().playerAddress||'auto';
         const director=el('category').value==='director';
         el('director-apply').hidden=!director;
         el('direction-help').hidden=!director;
@@ -125,7 +196,9 @@ export function connect(host,ui,input) {
             const personText=[person?.status && t(person.status),person?.aliases?.length && t('别名 {names}',{names:person.aliases.join(' / ')})].filter(Boolean).join(' · ');
             el('person-summary').textContent=personText;el('person-summary').hidden=!personText;
             const target=relation?el('target').value:'';
-            const key=JSON.stringify([snap.session,snap.revision,viewer,view,subject,target,panelPage,language]);
+            if(view==='地图' && uploadedMap===undefined && globalThis.location?.origin)
+                uploadedMap=chatMap(c().chat,globalThis.location.origin);
+            const key=JSON.stringify([snap.session,snap.revision,viewer,view,subject,target,panelPage,language,view==='地图'?uploadedMap:null]);
             if (key===panelKey) return;
             panelKey=key;
             let result;
@@ -141,7 +214,7 @@ export function connect(host,ui,input) {
                     const stored=item.id && snap.entry(item.id)?.note;
                     return stored || {id:source.id+'@'+item.start,source:source.id,sourceRevision:source.rev,
                         subject:item.subject,kind:item.kind,known:[viewer],knowledge:item.knowledge,speaker:item.speaker,
-                        quote:item.quote||item.gist,value:item.quote||item.gist||item.statement,sceneOnly:true};
+                        quote:item.quote||item.gist,value:item.statement||item.gist||item.quote,mode:item.mode,spatial:item.spatial,sceneOnly:true};
                 }).filter(Boolean):[];
             if (view==='地图') {
                 result=store.locations(viewer,panelPage);
@@ -160,6 +233,15 @@ export function connect(host,ui,input) {
                 if (recent.length) groups.push({title:'其他心境记录',items:recent});
                 result={groups};
             } else result=journal?store.journal(view==='总览'?'现场总览':view,viewer,subject,target,panelPage):store.page(view,pageStarts[panelPage],viewer);
+            if (view==='现场' && panelPage===0 && recentScene.length) {
+                const positions=snap.sceneAt(viewer).positions;
+                const other=(result.notes||[]).filter(note=>{
+                    if (recentScene.some(n=>n.source===note.source && n.subject===note.subject && n.quote===note.quote)) return false;
+                    if (note.kind==='在场' && note.mode==='state' && positions.some(p=>p.subject===note.subject)) return false;
+                    return note.spatial?.type!=='position';
+                });
+                result={...result,notes:[...recentScene,...other]};
+            }
             if (view==='总览' && panelPage===0) {
                 const {selection:frame,plans,routes}=situation;
                 const leads=routes.map(r=>({...snap.entry(r.id).note,display:r.kind}));
@@ -182,7 +264,8 @@ export function connect(host,ui,input) {
                 const n=snap.entry(id)?.note;
                 if (n && snap.visible(id,viewer)) return n;
             };
-            ui.records(groups,snap.lookup,host.locate,async note=>{
+            const overviewLocations=view==='总览' && panelPage===0?store.locations(viewer,0):null;
+            ui.records(groups,id=>snap.lookup(id)||snap.mapSource?.(id),host.locate,async note=>{
                 const e=snap.entry(note.id);
                 if (e && store.toggleNote(snap.lookup(e.owner),note.id)) {historyView.invalidate();invalidateCards();inject();draw();await save();}
             },async note=>{
@@ -190,7 +273,17 @@ export function connect(host,ui,input) {
                 if (owner && store.recheck(owner)) {historyView.invalidate();invalidateCards();inject();draw();schedule();await save();}
             },id=>{
                 if (store.retry(id)) {memoryInfo='';draw();schedule();}
-            },evidence);
+            },evidence,{overview:view==='总览' && panelPage===0,viewer,sessionId:snap.session,atlas:result.atlas,
+                referenceAtlas:view==='地图'?store.referenceLocations?.().atlas:undefined,mapPlayer:c().name1,
+                sourceMap:view==='地图'?uploadedMap||'':'',
+                sceneAt:(view==='地图'||overviewLocations)?snap.sceneAt(viewer):undefined,
+                sceneFacts:overviewLocations?{locations:overviewLocations.groups,atlas:overviewLocations.atlas,sceneAt:snap.sceneAt(viewer),
+                    people:(snap.cast?.(viewer)||[]).filter(p=>p.status==='在场').map(p=>p.name)}:undefined,
+                map:store.current().mapBoard,saveMap:async next=>{
+                    if (!store.active() || store.current().id!==snap.session) throw Error(t('故事已切换'));
+                    store.current().mapBoard=next;
+                    await save();
+                }});
         }
     }
     function inject() {
@@ -216,8 +309,9 @@ export function connect(host,ui,input) {
         const row=store.next();
         if (!row) return;
         const sources=store.sources(row);
-        const query=sources.slice(-3).map(r=>r.text.slice(-500)).join(' ');
+        const query=memoryTaskQuery(sources);
         const token=store.token(row,query);
+        const proof=memoryProof(token,snap);
         const receipts=[];
         const job={abort:new AbortController(),epoch};memJob=job;
         const guard=()=>{if (disposed || job.epoch!==epoch || !store.matches(token)) throw Error('来源已改变');};
@@ -239,6 +333,7 @@ export function connect(host,ui,input) {
             } catch(e) {result={status:'failed',notes:[],error:errorText(e)};}
             if (disposed || job.epoch!==epoch || !store.matches(token)) return;
             if (store.commit(token,result)) {
+                checkpoints.write(proof,result);
                 if(cardEvidence && !cardEvidence(store.snapshot())) invalidateCards();
                 inject();
                 await save(); if (disposed || job.epoch!==epoch) return;
@@ -257,16 +352,21 @@ export function connect(host,ui,input) {
     }
     function changed(index,structural=false) {
         if (!store.active()) return;
+        uploadedMap=undefined;
         if (markStoppedOutput()) void save().catch(e=>{storyInfo='截停标记存盘失败 '+errorText(e);draw();});
         store.reconcile(index,structural);
         if (cardRev && store.snapshot().timeline!==cardRev) invalidateCards();
         inject();draw();schedule();
     }
     function switched() {
+        uploadedMap=undefined;
+        mapVersion++;mapRefresh=null;
         historyView.invalidate();historyView.clearTrace();
         memJob?.abort.abort();wakeBackground();
         epoch++; clearTimeout(timer); memJob=null; story=null; lastStory=null; stopped=null; retrying=false; memoryInfo='';storyInfo='';
         failedSave=null;el('save-retry').hidden=true;store.reset();panelPage=0;pageStarts=[null];panelKey='';
+        lastVerification=-Infinity;
+        const restored=checkpoints.restore();
         ui.resetNavigation?.();ui.timings?.([]);
         for (const field of ['viewer','subject','target']) el(field)?.replaceChildren?.();el('focus').value=store.active()?(store.current().focus||''):'';
         ui.leaveMemory?.();
@@ -274,14 +374,30 @@ export function connect(host,ui,input) {
         invalidateCards(); el('direction').value='';el('cue-text').value='';el('cue-turn').value='1';
         editor.switchTo(store.active()?store.current().id:'');
         inject();draw();schedule();
+        void refreshMaps();
+        if(restored) void save(true).catch(()=>{});
+        else void confirmOnOpen().catch(()=>{});
     }
     async function generate(refill=false) {
         if (!store.active() || busy || story || retrying || (refill && !pendingFill)) return;
+        const originalEpoch=epoch;
+        await mapsForTurn(c().name1,Infinity);
+        if(disposed || originalEpoch!==epoch || !store.active() || busy || story || retrying || (refill && !pendingFill)) return;
         let snap=(refill && pendingFill.snapshot)||store.snapshot();
+        const direction=el('direction').value.trim();
+        const visibleSamples=snap.rows.slice(-6).filter(r=>!r.generated)
+            .map(r=>spokenInput(r.text||'',r.name,c().name1));
+        const language=taskLanguage(visibleSamples,direction);
         const setting=refill?pendingFill.setting:{category:prefs().category,pov:el('pov').value||'follow',
-            direction:el('direction').value.trim(),previous:cardList,language:languageGuide(snap.rows),writing:writingPreferences(prefs())};
+            playerAddress:store.current().playerAddress||'auto',
+            direction,previous:cardList,taskLanguage:language,language:languageGuide(snap.rows,'candidate',c().name1,language),writing:writingPreferences(prefs())};
         if (setting.category==='director' && !setting.direction) {
             cardInfo='请先写导演意图';draw();el('direction').focus();return;
+        }
+        const correction=!refill && lastingAddress(setting.direction);
+        if (correction && correction!==store.current().playerAddress) {
+            store.current().playerAddress=setting.playerAddress=correction;
+            void save().catch(()=>{}); // The save retry remains available in the panel.
         }
         const run=refill?pendingFill:{setting,player:c().name1,character:c().name2,accepted:[],attemptedPlans:new Set(),target:Number(setting.writing.count)||1,
             calls:[],stages:{现场取材:0,起草:0,审卡:0,补写:0},elapsed:0,availableMs:null};
@@ -289,6 +405,7 @@ export function connect(host,ui,input) {
         const localRead=new AbortController();sceneAbort=localRead;
         const guard=()=>{if (disposed || id!==batch || c().name1!==run.player || c().name2!==run.character ||
             !store.matches(snap,true)) throw Error('现场已更新');};
+        guard.signal=localRead.signal;
         const progress=()=>run.accepted.length?'已出 '+run.accepted.length+'/'+run.target+' 张，正在补 '+(run.target-run.accepted.length)+' 张':
             refill?'正在补卡':'正在生成候选';
         pendingFill=run;busy=true;cardError='';cardInfo=progress();cardRev=snap.timeline;
@@ -316,8 +433,9 @@ export function connect(host,ui,input) {
         }
         try {
             show();draw();
-            native=host.startCandidateBatch(phase=>{
+            native=host.startCandidateBatch((phase,_data,_messages,_labels,rules)=>{
                 if (id!==batch) return;
+                if (phase==='起草' && Array.isArray(rules)) run.presetRules=rules;
                 const call={phase},at=performance.now();
                 run.calls.push(call);cardInfo=progress();show();draw();
                 return usage=>{call.usage=usage;call.duration=duration(performance.now()-at);show();};
@@ -344,6 +462,19 @@ export function connect(host,ui,input) {
                 if(now.revision!==snap.revision && !context.stillVisible(now)) throw Error('取材依据已改变，请重新生成');
             };
             visibleGuard();cardEvidence=context.stillVisible;
+            const previousDiagnostics=run.diagnostics;
+            const collectDiagnostics=latest=>{
+                if (id!==batch || !latest) return;
+                const diagnostics={...latest};
+                if (previousDiagnostics) {
+                    for (const key of ['raw','parsed','kept','duplicates','contentErrors','formatErrors','overflow','local','independent']) {
+                        diagnostics[key]=(previousDiagnostics[key]||0)+(latest[key]||0);
+                    }
+                    diagnostics.cards=[...(previousDiagnostics.cards||[]),...(latest.cards||[])];
+                }
+                run.diagnostics=diagnostics;
+                show();
+            };
             const result=await candidates(async(system,data,budget)=>{
                 const phase=Array.isArray(data.cards)?'审卡':data.repair?'补写':'起草',at=performance.now();
                 try {
@@ -351,7 +482,9 @@ export function connect(host,ui,input) {
                     const reply=await native.ask(system,data,budget,visibleGuard);visibleGuard();
                     return reply;
                 } finally {run.stages[phase]+=performance.now()-at;show();}
-            },context,{...setting,refill,accepted:run.accepted,attemptedPlans:run.attemptedPlans},visibleGuard,present);
+            },context,{...setting,refill,accepted:run.accepted,attemptedPlans:run.attemptedPlans,
+                sceneKey:[snap.session,snap.timeline,snap.wireFence]},visibleGuard,present,collectDiagnostics);
+            collectDiagnostics(result.diagnostics);
             visibleGuard();
             if (result.complete) {
                 run.status='已完成 · '+run.accepted.length+' 张';
@@ -415,6 +548,13 @@ export function connect(host,ui,input) {
         store.current().playerPov=pov;
         invalidateCards();draw();
         try {await save();} catch { /* the journal contains the save retry */ }
+    };
+    if (el('player-address')) el('player-address').onchange=async()=>{
+        const value=el('player-address').value;
+        if (!store.active() || !['auto','you','third'].includes(value)) return;
+        store.current().playerAddress=value;
+        invalidateCards();draw();
+        try {await save();} catch { /* the journal offers a retry */ }
     };
     el('story').onclick=async() => {
         if (story || retrying || busy || el('story').hidden) return;
@@ -492,7 +632,7 @@ export function connect(host,ui,input) {
     };
     el('keep').onclick=async() => {if(store.partial(c().chat.at(-1),true)) {changed(c().chat.length-1);await save();}};
     root.ontoggle=draw;el('memory').addEventListener?.('storyleaf-page',draw);
-    const resetPage=()=>{panelPage=0;pageStarts=[null];panelKey='';el('records').closest?.('.tw-memory-scroll')?.scrollTo?.(0,0);draw();};
+    const resetPage=()=>{panelPage=0;pageStarts=[null];panelKey='';el('records').closest?.('.tw-memory-scroll')?.scrollTo?.(0,0);draw();void refreshMaps();};
     for (const field of ['view','viewer','subject','target']) el(field).onchange=resetPage;
     el('viewer').onchange=()=>{el('subject').value=el('viewer').value;el('target').value='';resetPage();};
     el('reverse').onclick=()=>{const a=el('subject').value,b=el('target').value;if (!a || !b) return;
@@ -505,14 +645,15 @@ export function connect(host,ui,input) {
     };
     el('save-retry').onclick=async()=>{
         if (failedSave!==store.current()?.id) return;
-        try {await save();memoryInfo='记事已重新存盘';draw();} catch { /* save exposes retry */ }
+        try {await save(true);memoryInfo='记事已重新存盘';draw();} catch { /* save exposes retry */ }
     };
     for (const key of ['MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_SWIPED']) host.on(key,historyView.invalidate);
     for (const key of ['WORLDINFO_UPDATED','WORLDINFO_SETTINGS_UPDATED','CHARACTER_EDITED','PERSONA_CHANGED','PERSONA_UPDATED','PERSONA_RENAMED','PERSONA_DELETED']) {
         host.on(key,()=>{
             if (!store.active()) return;
+            clearMapInputs();
             historyView.invalidate();historyView.clearTrace();invalidateCards();panelKey='';
-            inject();draw();
+            inject();draw();void refreshMaps();
         });
     }
     host.on('MESSAGE_UPDATED',i=>historyView.updated(i));
@@ -546,7 +687,7 @@ export function connect(host,ui,input) {
         if (completedBody) {
             storyInfo+=' · 正文 '+usageText([m.extra?.usage??m.extra?.prompt_cache]);
             const read=historyView.trace()?.reading;
-            if (read) storyInfo+=' · 正文取材 '+duration(read.ms)+' · '+usageText(read.receipts);
+            if (read) storyInfo+=' · 正文取材 '+duration(read.ms)+' · '+(read.localOnly?t('本轮使用已有依据'):usageText(read.receipts));
         }
         const completed=story;
         setTimeout(() => {if (lastStory===completed) lastStory=null;},0);
@@ -563,6 +704,6 @@ export function connect(host,ui,input) {
     });
     document.addEventListener('visibilitychange',()=>{if (!document.hidden) {if (!foregroundActive()) wakeBackground();schedule();}},{signal:life.signal});
     switched();
-    return () => {disposed=true;epoch++;batch++;sceneAbort?.abort();memJob?.abort.abort();wakeBackground();candidateBatch?.cancel();clearTimeout(timer);life.abort();host.dispose();ui.dispose?.();root.remove();};
+    return () => {disposed=true;epoch++;batch++;sceneAbort?.abort();memJob?.abort.abort();wakeBackground();candidateBatch?.cancel();clearTimeout(timer);life.abort();closeTaskApi();host.dispose();ui.dispose?.();root.remove();};
 }
 

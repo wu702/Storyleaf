@@ -96,7 +96,7 @@ module.exports=async function({page,frame,setStage,result,outputDir,paper=false}
     await frame.locator('#tw-refill').click();await gate();await respond({cards:[cards[2]]});
     await frame.waitForFunction(()=>document.querySelectorAll('.tw-card').length===3 && document.querySelector('#tw-cancel').hidden);
     await snap('04-completed',true);
-    await frame.locator('#tw-timing summary').click();
+    await frame.locator('#tw-timing > summary').click();
     assert.match(await frame.locator('#tw-timing').innerText(),/正文已生成[\s\S]*后台第[\s\S]*审卡/);
     await frame.locator('#tw-timing .tw-run-body').evaluate(n=>n.scrollIntoView({block:'end'}));
     await page.screenshot({path:path.join(outputDir,'05-details-full.png')});

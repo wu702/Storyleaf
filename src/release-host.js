@@ -1,6 +1,7 @@
 import {hostUI,uiStatus,uiText} from './i18n.js';
 import {projectPlayerPreset} from './preset-scope.js';
 import {readerMessages,scopeProfileMessages} from './author.js';
+import {writingBookEntry,writingCardFields,writingCardMessages} from './map-writing.js';
 import {sharedCardFields} from './context.js';
 import {mapPromptText,requestsPlayerReply,scopePlayerReply,scopeStorySetup} from './voice.js';
 import {getRegexedString, regex_placement} from '/scripts/extensions/regex/engine.js';
@@ -89,7 +90,13 @@ export function installReleaseView(view,{context,on,stop,bias}) {
         // A restricted entry must not recursively activate a public one.
         for (const entries of Object.values(books||{})) {
             if (!Array.isArray(entries)) continue;
-            for (let i=entries.length-1;i>=0;i--) if (!t.assembly.accept(entries[i])) entries.splice(i,1);
+            for (let i=entries.length-1;i>=0;i--) {
+                const entry=entries[i];
+                if (!t.assembly.accept(entry)) {entries.splice(i,1);continue;}
+                const projected=writingBookEntry(entry,t.playerReply?t.player:t.viewer);
+                if (projected!==entry && !projected.content) entries.splice(i,1);
+                else entries[i]=projected;
+            }
         }
         t.history.splice(0,t.history.length,...t.safe);
         t.projected=true;
@@ -119,7 +126,9 @@ export function installReleaseView(view,{context,on,stop,bias}) {
             turn.assembly.assertCurrent();
             if (!turn.projected || turn.invalid) throw Error('世界书组装顺序变化。');
             const c=context();
-            const fields=c.getCharacterCardFields?.()||{};
+            const rawFields=c.getCharacterCardFields?.()||{},viewer=turn.playerReply?turn.player:turn.viewer;
+            const fields=writingCardFields(rawFields,viewer);
+            data.prompt=writingCardMessages(data.prompt,rawFields,viewer);
             if (!turn.playerReply && turn.viewer!==c.name1 && fields.persona) {
                 const shared=sharedCardFields({description:fields.persona},c.name1);
                 data.prompt=mapPromptText(data.prompt,text=>text.replaceAll(fields.persona,()=>shared));
@@ -172,7 +181,7 @@ export function installReleaseView(view,{context,on,stop,bias}) {
         if (!matches) return;
         // This is the provider DTO after native preset assembly, token trimming
         // and provider-specific transforms. Only this stage issues a receipt.
-        try {turn.assembly.commit(dto.messages,[...turn.presetSources,turn.tailSource].filter(Boolean));}
+        try {dto.messages=readerMessages(dto.messages);turn.assembly.commit(dto.messages,[...turn.presetSources,turn.tailSource].filter(Boolean));}
         catch (error) {dto.messages=[];stop();view.invalidate();explainStop(error);return;}
         turn.outgoing=null;
         if (setup.bodyTokens) for (const key of ['max_tokens','max_completion_tokens']) {

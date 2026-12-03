@@ -1,5 +1,6 @@
 import {hostUI,uiText} from './i18n.js';
-import {readerMessages} from './author.js';
+import {taskApiConnection,requestCustomCompletion} from './custom-api.js';
+import {readerMessages,readerText} from './author.js';
 import {normalizeCandidateReview} from './candidate-review.js';
 import {yaml} from '/lib.js';
 import {wireSourceLabels} from './evidence.js';
@@ -31,13 +32,15 @@ function visibleHistory(data) {
         const text=item.utterance || item.fragment || item.fact || item.gist;
         if (!text || !item.author) continue;
         if (!floors.has(item.floor)) floors.set(item.floor,{name:item.author,parts:new Set()});
-        floors.get(item.floor).parts.add(item.speaker && item.speaker!==item.author ? item.speaker+'说：'+text : text);
+        floors.get(item.floor).parts.add(item.speaker && item.speaker!==item.author ?
+            item.speaker+(data.promptLocale==='en'?' said: ':'说：')+text : text);
     }
     // A missing extract still has a turn. Otherwise lastCharMessage (or
     // lastUserMessage) falls back to an older exchange in a native preset.
     for (const turn of data.exchangeTurns||[]) {
         if (!floors.has(turn.floor)) floors.set(turn.floor,{name:turn.author,
-            parts:new Set(['[叙笺材料说明：第'+turn.floor+'楼没有可用的'+turn.role+'言行摘录。]'])});
+            parts:new Set([data.promptLocale==='en'?'[No visible excerpt for turn '+turn.floor+'.]':
+                '[叙笺材料说明：第'+turn.floor+'楼没有可用的'+turn.role+'言行摘录。]'])});
     }
     return Array.from(floors).sort(([a],[b])=>a-b).map(([,row])=>({
         role:row.name===data.player?'user':'assistant',name:row.name,content:[...row.parts].join('\n'),
@@ -47,6 +50,9 @@ function visibleHistory(data) {
 // The preset's stock main instruction is expanded by the host for the
 // character. In a player batch the same slot has a different writing task.
 function candidateRole(data) {
+    if (data.promptLocale==='en') return Array.isArray(data.cards)?
+        'Review each possible reply by '+data.player+' against the supplied evidence.':
+        'Draft possible next replies by '+data.player+'. The other participant is '+data.character+'.';
     return Array.isArray(data.cards)?'本轮只核对'+data.player+'的候选草稿，按审卡任务逐张给出判断。':
         '本轮为玩家'+data.player+'起草下一次可选回应。行动者是'+data.player+'，'+data.character+'是对话中的另一方。';
 }
@@ -69,8 +75,8 @@ const currentOrder=()=>completion.promptManager?.getPromptOrderForCharacter(comp
 // assembler expands permitted macros against the selected player's evidence.
 function cardOverrides(c) {
     const card=c.characters?.[c.characterId]?.data||{}, prefs=c.powerUserSettings||{};
-    return {system:prefs.prefer_character_prompt?(c.chatMetadata?.system_prompt||card.system_prompt||''):'',
-        jailbreak:prefs.prefer_character_jailbreak?(card.post_history_instructions||''):''};
+    return {system:prefs.prefer_character_prompt?readerText(c.chatMetadata?.system_prompt||card.system_prompt||''):'',
+        jailbreak:prefs.prefer_character_jailbreak?readerText(card.post_history_instructions||''):''};
 }
 export function currentPresetSources(c,type) {
     return c.mainApi==='openai'?activeSources(c.chatCompletionSettings,currentOrder(),type,cardOverrides(c)):[];
@@ -98,9 +104,13 @@ async function desktopScope(c) {
     } catch(e) {frame.remove();throw e;}
 }
 
-function capturePreset(c) {
-    if (c.mainApi!=='openai') throw Error('原生预设组装需要 Chat Completions 连接');
-    const settings=applyTaskTransport(structuredClone(c.chatCompletionSettings),yaml);
+function capturePreset(c,custom) {
+    if ((!custom && c.mainApi!=='openai') || !completion.promptManager) throw Error('原生预设组装需要 Chat Completions 连接');
+    const source=structuredClone(c.chatCompletionSettings);
+    // Assemble portable chat messages. Custom transport sends only these messages,
+    // model, sampling temperature and budget to the separately selected endpoint.
+    if (custom) Object.assign(source,{chat_completion_source:'openai',openai_model:custom.model,reverse_proxy:'',proxy_password:''});
+    const settings=applyTaskTransport(source,yaml);
     const order=structuredClone(currentOrder());
     const dummy=completion.promptManager.configuration.promptOrder.dummyId;
     const scope={player:c.name1,character:c.name2,overrides:cardOverrides(c)};
@@ -116,7 +126,12 @@ function capturePreset(c) {
     const connection=completion.getChatCompletionModel(settings);
     return {draftSettings,reviewSettings,formatting,hasHistory,connection};
 }
-export function startCandidateBatch(c,onRequest,presetSnapshot=capturePreset(c)) {
+const batchRoutes=new WeakMap();
+export function startCandidateBatch(c,onRequest,presetSnapshot) {
+    const custom=taskApiConnection(c);
+    presetSnapshot??=capturePreset(c,custom);
+    if (batchRoutes.has(presetSnapshot) && batchRoutes.get(presetSnapshot)!==custom) throw Error('模型连接已更改，请重新生成。');
+    batchRoutes.set(presetSnapshot,custom);
     const {draftSettings,reviewSettings,formatting,hasHistory,connection}=presetSnapshot;
     const enabled=new Set(draftSettings.prompt_order[0].order.filter(row=>row.enabled).map(row=>row.identifier));
     const overrides={systemPromptOverride:'',jailbreakPromptOverride:''};
@@ -200,8 +215,9 @@ export function startCandidateBatch(c,onRequest,presetSnapshot=capturePreset(c))
                 const missing=[!contains(material) && '素材',!contains(system.split('\n')[0]) && '任务提示'].filter(Boolean);
                 throw Error('原生预设组装时缺少'+missing.join('和')+'，请检查预设及上下文预算');
             }
-            await confirmProxy(dto.reverse_proxy,c);
+            if (!custom) await confirmProxy(dto.reverse_proxy,c);
             guard();
+            if (taskApiConnection(c)!==custom) throw Error('模型连接已更改，请重新生成。');
             const field=review?'decisions':'cards';
             const phase=field==='decisions'?'审卡':data.repair?'补写':'起草';
             const sources=activeSources(config,config.prompt_order[0].order);
@@ -210,16 +226,22 @@ export function startCandidateBatch(c,onRequest,presetSnapshot=capturePreset(c))
                 [inputs.worldInfoBefore,'世界书 · 本轮取用'],[inputs.worldInfoAfter,'世界书 · 本轮取用']]) {
                 if (text) sources.push({text,source});
             }
-            const finished=onRequest?.(phase+(retryFormat?'':'格式重试'),data,dto.messages,wireSourceLabels(dto.messages,sources));
+            const writing=sources.filter(s=>s.source.startsWith('酒馆预设 · ') && s.text && dto.messages.some(m=>
+                typeof m.content==='string' ? m.content.includes(s.text) : Array.isArray(m.content) && m.content.some(p=>p.text?.includes(s.text))))
+                .map(({source,text})=>({source,text}));
+            const finished=onRequest?.(phase+(retryFormat?'':'格式重试'),data,dto.messages,wireSourceLabels(dto.messages,sources),writing);
             let reply;
             try {
-                const response=await fetch('/api/backends/chat-completions/generate',{method:'POST',headers:c.getRequestHeaders(),
-                    body:JSON.stringify(dto),signal:stop.signal});
-                if (!response.ok) throw Error('候选模型请求失败（HTTP '+response.status+'）');
-                reply=await response.json();
+                if (custom) reply=await requestCustomCompletion(c,custom,dto.messages,config.openai_max_tokens,stop.signal,{temperature:dto.temperature});
+                else {
+                    const response=await fetch('/api/backends/chat-completions/generate',{method:'POST',headers:c.getRequestHeaders(),
+                        body:JSON.stringify(dto),signal:stop.signal});
+                    if (!response.ok) throw Error('候选模型请求失败（HTTP '+response.status+'）');
+                    reply=await response.json();
+                }
             } catch (error) {
                 if (!(error instanceof SyntaxError)) throw error;
-                throw Error('酒馆接口返回了无效的 JSON 响应（'+phase+'）');
+                throw new SyntaxError('酒馆接口返回了无效的 JSON 响应（'+phase+'）');
             } finally {finished?.(reply?.usage??reply?.usageMetadata);}
             try {
                 const parsed=parseModelReply(c,reply,field);
@@ -227,8 +249,16 @@ export function startCandidateBatch(c,onRequest,presetSnapshot=capturePreset(c))
             } catch(error) {
                 if (!(error instanceof SyntaxError) || !retryFormat) throw error;
                 guard();
-                const needed=field==='decisions'?'每项必填非空 action、effect，sameAs 填 P/C 编号或空字符串。':'';
-                return this.ask(system+'\n请重新输出唯一的 JSON 对象，包含 '+field+' 数组；字符串中的引号和换行按 JSON 转义。'+needed,data,budget,guard,false);
+                const needed=field==='decisions'?'每个保留项填 action、effect；重复给出 P/C 编号。':'';
+                const retry=data.promptLocale==='en'?'Return a single valid JSON object containing '+field+'. Escape quotes and newlines inside strings.':
+                    '请重新输出唯一的 JSON 对象，包含 '+field+' 数组；字符串中的引号和换行按 JSON 转义。'+needed;
+                try {
+                    const recovered=await this.ask(system+'\n'+retry,data,budget,guard,false);
+                    return {...recovered,requestFormatErrors:(recovered.requestFormatErrors||0)+1};
+                } catch(again) {
+                    if(again instanceof SyntaxError) again.requestFormatErrors=(again.requestFormatErrors||1)+1;
+                    throw again;
+                }
             }
         },
         dispose() {stop.abort();c.eventSource.removeListener(c.eventTypes.GENERATION_STOPPED,onStop);scope?.then(s=>s.dispose(),()=>{});}

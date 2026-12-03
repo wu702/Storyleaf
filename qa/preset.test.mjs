@@ -37,9 +37,9 @@ test('adult direction accepts a player invitation with no age field and retries 
     let batches=0;
     const ask=async(system,data,_budget,options)=>{
         assert.doesNotMatch(system+data.categoryGoal,/核对双方成年|条件欠缺|简述缺少的条件/);
-        if (data.cards) return {decisions:[{id:1,verdict:'保留',basis:'新选择',quote:'再靠近一点'}]};
+        if (data.cards) return {decisions:[{id:1,verdict:'保留',basis:'新选择',quote:'今晚我想和你做爱',categoryEvidence:{intent:'今晚我想和你做爱'}}]};
         batches++;
-        return {cards:batches===1?[]:[{title:'邀请',body:'“我想再靠近一点。”'}]};
+        return {cards:batches===1?[]:[{plan:data.actionPlans[0].id,title:'邀请',body:'“今晚我想和你做爱。你愿意吗？”'}]};
     };
     const result=await candidates(ask,{player:'林',character:'周'},{category:'explicit',pov:'follow'},()=>{});
     assert.equal(batches,2);

@@ -1,15 +1,19 @@
 import {asObligation,openReturnItem} from './obligations.js';
 import {exchangeRows,immediateScene,firstMeeting} from './exchange.js';
 import {readerText,playerProfile} from './author.js';
+import {writingCardFields} from './map-writing.js';
 import {rankCandidateLore} from './lore.js';
-import {spokenInput,thoughtSpans,sourceAllows,delegatedSpeaker} from './attribution.js';
+import {spokenInput,thoughtSpans,sourceAllows,delegatedSpeaker,remoteSpeech} from './attribution.js';
 import {requestsPlayerReply} from './voice.js';
 import {inward,focusedAnswer} from './interior.js';
 import {knowledgeAnswer} from './decision.js';
 import {progressIntent} from './progress.js';
 import {references,characterSituation,sharingGuidance,accountGuidance} from './situation.js';
-import {routeQuestion,travelRule,itinerary,currentTravel} from './geography.js';
+import {routeQuestion,travelRule,travelSelection} from './geography.js';
 import {observedPlaces} from './spatial-observations.js';
+import {writingLocation,locationTerms} from './scene-locations.js';
+import {evidenceRelation,itemMatch,requestedItem} from './evidence-query.js';
+import {witnessedTransfers} from './transfer.js';
 export {references,useWording,completeUtterance} from './situation.js';
 
 export const continuity='旧事以执笔人可知的依据为限，承接已经发生的行动。人物起点来自设定，当前选择还受后来经历、现场与最新表态影响。可以坚持、破例、改变或首次作出决定。一次行动只证当次，转述和猜测保留来处；作者明确固定的创作决定继续适用。';
@@ -24,9 +28,11 @@ export function bodyIntent(text) {
     const quoted=/^(?:“([^“”]+)”|「([^「」]+)」|"([^"]+)")$/u.exec(raw);
     const words=quoted?quoted.slice(1).find(Boolean):raw;
     if (!words || words.length>140 || /[“”「」『』"\n]/u.test(words) || asksVerbatim(words) || asksSource(words)) return 'scene';
+    const relation=evidenceRelation(words);
+    if (relation==='recipient') return relation;
     const inquiry=progressIntent(words);
     if (inquiry) return inquiry;
-    if (firstMeeting(words) && /门|窗|door|window/iu.test(words) &&
+    if (firstMeeting(words) && relation==='barrier' &&
         !/[？?].+|后来怎么|以及|另外|还有|又是(?:谁|怎样)|最初是谁/u.test(words)) return 'opening-place';
     if (asksPast(words)) return 'scene';
     if (/^(?:请问[，,]?\s*)?(?:现在|这会儿)?(?:是)?几点(?:钟)?(?:了|啦|呢|呀|吗)?[？?。.!！]?$/u.test(words) ||
@@ -271,8 +277,18 @@ export function currentTurnTerms(s,viewer,scene,before=Infinity,represented=new 
 function journeyForWriter(s,places,viewer,turn) {
     const lines=[],seen=new Set();
     for (const r of places.slice(0,7)) {
-        const key=JSON.stringify([r.floor,r.start,r.quote]);
+        const key=JSON.stringify(r.mapLegend?[r.source,r.start,r.place,r.from,r.to,r.quote]:[r.floor,r.start,r.quote]);
         if (seen.has(key)) continue;
+        if (r.mapLegend) {
+            const label=r.place || [r.from,r.to].filter(Boolean).join(' → ');
+            const scope=r.standing==='familiar'?'可按本人的日常经验谈这个地点或走法，当日通行另看现场。':
+                r.standing==='visited'?'只说明以前到过。':r.standing==='report'?'仅为本人听来的消息。':'图示不证明人物抵达或道路当前开放。';
+            // A source title or citation can name the room behind a door or list
+            // other points. Write from this actor's individual projected fact.
+            const source=r.sourceType?'本人已有地理依据':Number.isInteger(r.floor)?'第'+r.floor+'楼玩家地图':'设定地图';
+            lines.push(source+' · '+r.status+' · '+label+(r.via?' · '+r.via:'')+(r.sourceType?'':'：'+r.quote)+'。'+scope);
+            seen.add(key);continue;
+        }
         const route=places.find(p=>p.type==='route' && p.standing==='observed' && p.floor===r.floor && p.quote===r.quote && p.from && p.to);
         if (route) {
             const row=s.rowAt?.(r.floor);
@@ -294,6 +310,18 @@ function journeyForWriter(s,places,viewer,turn) {
             ({blocked:'通路封闭',open:'通路开放',conditional:'通行有条件'}[f.access])+'。回应这条最新描述；玩家所见与'+viewer+'本人过去走过哪里分开。');
     }
     return lines;
+}
+function travelForTurn(s,viewer,question,before,immediate) {
+    return s.travelFor?.(viewer,question,before,immediate) ??
+        travelSelection(s.spatialEvidence?.(viewer,question,before)||[],immediate,viewer,question);
+}
+function routeForWriting(record) {
+    const {id,statusId,...r}=record;
+    if (!r.mapLegend || !r.sourceType) return r;
+    const allowed={};
+    for (const k of ['type','place','from','to','via','floor','subject','status','standing','familiarity','access','way','direction','aliases'])
+        if (r[k]!==undefined) allowed[k]=r[k];
+    return allowed;
 }
 export function storyPrompt(s,session,viewer,inHistory=new Set(),projectedSpeech=[],observations=[],style,turn={}) {
     const focus=session.focus?.trim()||viewer;
@@ -354,11 +382,22 @@ export function storyPrompt(s,session,viewer,inHistory=new Set(),projectedSpeech
     const situation=characterSituation(s,focus,question,{before:turn.before,other:latest?.name===focus?'':latest?.name,
         precise:focusedAnswer(question) && !developsScene,material:{refs,partial}});
     const travel=routeQuestion(question);
-    const places=travel?currentTravel(s.spatialEvidence?.(focus,question,turn.before??Infinity)||[],turn.immediate||[]):[];
-    const trip=travel?itinerary(places,focus,question):null;
+    const {items:places,trip,evidence:routeProof=[]}=travel?travelForTurn(s,focus,question,turn.before??Infinity,turn.immediate||[]):{items:[]};
     const cast=s.castEvidence?.(focus,question,turn.before??Infinity,3)||[];
-    turn.onReferences?.([...places,...cast]);
-    const guide=[situation.expression,situation.inquiry,
+    turn.onReferences?.([...new Set([...places,...routeProof]),...cast]);
+    const scene=s.sceneAt?.(focus,turn.before??Infinity);
+    if (scene) turn.onReferences?.(scene.positions.map(p=>({floor:p.floor,start:p.start,quote:p.quote,reason:'逐人位置与最近见证'})));
+    const remote=latest && remoteSpeech(latest).find(n=>n.target===focus);
+    const where=remote && /在哪|在哪里|站在哪|什么地方|哪个房间|在几楼|何处|\bwhere (?:are|do|did)|\bwhat (?:room|floor)|\bwhich (?:room|floor)/iu.test(remote.quote);
+    const onCall=remote?.channel || question.match(/(?:按住|按下|拿起|对着|用|通过)(?:[^\n“"]{0,12})?(对讲机|无线电|电话|手机)|\b(?:press|hold|speak|ask|call|talk)\w*\b[^."\n]{0,35}\b(radio|phone|intercom|walkie[ -]talkie)\b/iu)?.slice(1).find(Boolean);
+    const askedHere=/你(?:现在|这会儿|还|此刻)?(?:站|待|留)?在哪|where (?:are you|do you stand)|which (?:floor|room) are you/iu.test(question);
+    const english=!/[\p{Script=Han}]/u.test([focus,question,scene?.here?.place].join(' '));
+    const guide=[locationTerms(scene,english),
+        onCall && scene?.here && (english?'The two ends are in contact over '+onCall+'. The received voice supplies no physical distance, shared line of sight, direction, or surroundings at the other end.':
+            '通过'+onCall+'只能收到话音，不能由音量、清晰度或回声估算对方远近、方位、是否在眼前，或补写另一端的布置。'),
+        askedHere && scene?.here && (english?'Answer the location question at its evidenced precision: '+scene.here.place+'. A brief reply or ordinary gesture is sufficient.':
+            '对方问的是你此刻在哪。按已确认精度答「'+scene.here.place+'」即可，可接一句话或自身动作。'),
+        where && scene?.here && ('通过 '+remote.channel+' 收到了 '+remote.speaker+' 的原问「'+remote.quote+'」。按发话对象 '+focus+' 自己的位置「'+scene.here.place+'」直接回应；可听见其声音。'),situation.expression,situation.inquiry,
         travel && travelRule,
         ...(travel?journeyForWriter(s,places,focus,turn):[]),
         trip && (trip.legs.length?'有原楼支持的通路段：'+trip.legs.map(r=>r.from+' → '+r.to+(r.via?'（'+r.via+'）':'')+'，第'+r.floor+'楼').join('；'):trip.status),
@@ -389,6 +428,38 @@ export function outsideSpeech(text) {
 }
 // Infer grammar locally. Only the grammatical labels may cross a knowledge boundary.
 const action=/^(?:轻轻|慢慢|轻声|低声|下意识|只是|终于|又|便|正|也|先|忽然|仍|刚|还|就|已经|没有|没|才)*(?:把|将|朝|向|在|从|望|盯|挪|停|捏|拉|伸|垂|抿|靠|握|接|抬|点|笑|想|感到|觉得|知道|站|伸|收|看|走|坐|转|问|说|递|拿|扶|等|听|交|进|到|留|答|推|摸|压|摇|低|退|张|打量|合上|放|踮|顺着|侧过|开口)/u;
+// A writing correction belongs to its author. Quoted dialogue and private story
+// detail must never become a persistent writing instruction.
+export function addressInstruction(text='') {
+    if (!/(?:称呼|称谓|人称|旁白|叙述|对方|对手角色|候选|自称|写成|写作|叫作|改为|改成|改用|我你|你我|我他|我她|address|refer to)/iu.test(text)) return '';
+    const prose=outsideSpeech(text.replace(/[“「『"]([你您他她我]|you|him|her)[”」』"]/giu,'$1'));
+    let mode='';
+    for (const clause of prose.split(/[。！？；，,;.!?\n]/u)) {
+        const pair=/(?:改用|沿用|保持|写成|用)\s*(我[/／和与、-]?[你您]|[你您][/／和与、-]?我|我[/／和与、-]?[他她])(?:人称|的称呼|的称谓)?\s*$/u.exec(clause);
+        if (pair && !/(?:别|不要|不用|禁止|别再|不要再)\s*$/u.test(clause.slice(0,pair.index))) mode=/[你您]/u.test(pair[1])?'you':'third';
+        const replace=/(?:把|将)?(?:对方的称呼|候选里的|旁白里的|对方)?\s*[他她你您]\s*(?:改为|改成|换成)\s*([你您他她])\s*$/u.exec(clause);
+        if (replace && !/(?:别|不要|不用|禁止)\s*$/u.test(clause.slice(0,replace.index))) mode=/[你您]/u.test(replace[1])?'you':'third';
+        const matches=[...clause.matchAll(/(?:对方|对手角色|称呼对象|候选里对方)(?:的称呼|的称谓)?\s*(?:请|要|改为|改成|改用|用|称作|称为|称呼为|叫作|叫|写作|写成|为|是|都用|统一用|始终用|一直用|：|:)\s*(?:第二人称[的“”\s]*|第三人称[的“”\s]*)?(你|您|他|她|第二人称|第三人称)|(?:称呼|称|叫)(?:对方|对手角色)(?:为|作|叫)?\s*(你|您|他|她)|(?:候选|人称|称谓|旁白|叙述)(?:中|里)?(?:用|改用|采用|保持|写成|沿用|为|是|：|:)\s*(?:我\s*[/／和与、-]\s*)(你|您|他|她)|(?:address|refer to) (?:my partner|the other (?:character|speaker)|the interlocutor) as (you|him|her|them)/giu)];
+        for (const match of matches) {
+            if (/(?:禁止|避免|别|不要|不用|不再|不许|不能|不应|别把|不要把|never|don't|do not)\s*$/iu.test(clause.slice(0,match.index))) continue;
+            // “对方是他派来的向导” describes a character, not a correction.
+            const rest=clause.slice(match.index+match[0].length).trim();
+            if (rest && !/^(?:[）)\]】]|来写|来称呼|来叙述|的称呼|的写法|就好|即可|就行|啊|吧)\s*$/u.test(rest)) continue;
+            mode=/^(?:你|您|第二人称|you)$/iu.test(match.slice(1).find(Boolean))?'you':'third';
+        }
+    }
+    return mode;
+}
+export function addressGuide(mode,other='对方') {
+    if (mode==='you') return '在旁白中直接称'+other+'为“你”（英文 you/your）。有第三人在场时依各自指代，台词按实际说话者。';
+    if (mode==='third') return '旁白中以姓名或第三人称称呼'+other+'，直接对白依说话人自然称呼。';
+    return '';
+}
+export function lastingAddress(text='') {
+    if (/仅这|仅本|只这|只在这|只限本|just this|only this/iu.test(text)) return '';
+    return /以后|今后|往后|接下来都|整段|这个聊天|本线|一直|纠正|别再|不要再|from now on|for this chat|always/iu.test(text)?
+        addressInstruction(text):'';
+}
 function grammar(text,owner,other) {
     const prose=outsideSpeech(text).trim();
     if (!prose || /^(?:[（(]\s*)?(?:请(?:用|写|代写)|用.{0,8}的口吻|please\s+write)/iu.test(prose)) return {};
@@ -398,10 +469,10 @@ function grammar(text,owner,other) {
     const leads=starts.map(part=>subjects.find(w=>part.startsWith(w) && action.test(part.slice(w.length)))).filter(Boolean);
     const lead=leads.includes(owner)?owner:leads.includes('我')?'我':leads[0];
     if (!lead) {
-        const en=/^(I|You|She|He|They)\s+(?:quietly\s+|slowly\s+)?(?:am|are|is|was|were|have|has|had|look|turn|take|put|hold|reach|stand|step|lift|walk|wait|ask|say|nod|[a-z]+ed)\w*\b/iu.exec(prose);
+        const en=/^(I|You|She|He|They)\s+(?:quietly\s+|slowly\s+)?(?:am|are|is|was|were|have|has|had|took|held|stood|went|said|look|turn|take|put|hold|reach|stand|step|lift|walk|wait|ask|say|nod|[a-z]+ed)\w*\b/iu.exec(prose);
         if (en) {
             const form=en[1].toLowerCase();
-            return {self:form==='i'?'first':form==='you'?'second':'third',lead:en[1],forms:[en[1]],address:/\byou\b/iu.test(prose)};
+            return {self:form==='i'?'first':form==='you'?'second':'third',lead:en[1],forms:[en[1]],address:form==='i' ? (/\byou(?:r|rs)?\b/iu.test(prose)?'you':/\b(?:him|his|her|hers|them|their|theirs)\b/iu.test(prose)?'third':'') : ''};
         }
         if (owner && prose.startsWith(owner) && /^(?:[はが]|\s+(?:looks?|turns?|takes?|puts?|holds?|asks?|[a-z]+ed)\b)/iu.test(prose.slice(owner.length))) {
             return {self:'third',lead:owner,forms:[owner]};
@@ -411,7 +482,8 @@ function grammar(text,owner,other) {
         !lead && action.test(starts[0]||'')?'omit':undefined;
     const address=prose.startsWith('你') || /(看着|望向|望着|问|对|向|朝|给|等|看了|握住|递给|拉住|身旁的)你|你的|你(?:也|在|正|仍|还|站|坐|看|抬|说)/u.test(prose);
     const forms=subjects.filter(w=>prose.includes(w));
-    return {self,address,forms,lead};
+    const third=/(看着|望向|望着|看向|问|向|朝|给|握住|递给|拉住|身旁的)[他她](?!们)|[他她]的(?:手|眼|脸|肩|声音|身影)/u.test(prose);
+    return {self,address:self==='first' && address!==third?(address?'you':'third'):'',forms,lead};
 }
 // Only grammar labels and known names leave this analysis. A speaker's quoted
 // "I" and the first person mentioned in someone else's action are not narrators.
@@ -476,7 +548,7 @@ export function instructedMode(text,owner,other,player,batch=false) {
     return result;
 }
 export function writingFrame(rows,player,character,examples='',before=Infinity,revision) {
-    let user,actor;
+    let user,actor,correction,observed;
     const end=before===Infinity?rows.length:rows.findLastIndex(r=>r.index<before)+1;
     const cached=revision!==undefined && histories.get(rows);
     const same=cached && cached.revision===revision && cached.player===player && cached.character===character && cached.end<=end;
@@ -487,9 +559,11 @@ export function writingFrame(rows,player,character,examples='',before=Infinity,r
         if (row.user && row.name===player) sent=true;
         else if (sent && !row.user && row.name===character && !(rows[i-1]?.user && requestsPlayerReply(rows[i-1].text,player,character))) completed=true;
     }
-    for (let i=end-1;i>=begin && (!user || !actor);i--) {
+    for (let i=end-1;i>=begin && (!user || !actor || !correction);i--) {
         const row=rows[i];
         if (row.user && row.name===player && !row.generated) {
+            if (!correction) correction=addressInstruction(row.text);
+            if (!observed) observed=rowGrammar(row,player,character).address;
             if (/人称|省略主语|[ -]person\b/iu.test(row.text)) {
                 actor??=instructedMode(row.text,character,player,player);
                 user??=instructedMode(row.text,player,character,player);
@@ -503,24 +577,26 @@ export function writingFrame(rows,player,character,examples='',before=Infinity,r
             if (sample.self) actor=sample;
         }
     }
-    if (same) {user??=cached.user;actor??=cached.actor;}
-    if (revision!==undefined) histories.set(rows,{revision,player,character,end,user,actor,completed,sent});
+    if (same) {user??=cached.user;actor??=cached.actor;correction||=cached.correction;observed||=cached.observed;}
+    if (revision!==undefined) histories.set(rows,{revision,player,character,end,user,actor,completed,sent,correction,observed});
     if (!completed) user=undefined;
     if (!actor && examples) actor=taggedExamples(examples,player,character).get(character);
     const styles={first:'第一人称',second:'第二人称',third:'第三人称',omit:'省略主语'};
     const ambiguous=user?.self==='third' && actor?.self==='third' && user.lead===actor.lead;
     const playerSubject=ambiguous?player:user?.lead;
+    const playerAddress=correction || (completed?observed:'') || '';
     function guide(owner,other,sample,subject) {
         if (!sample) return owner===character?owner+'沿用宿主角色卡、当前预设和本轮写作要求的旁白与排版。':
             owner+'以直接对白或省主语的动作接话；容易混淆时点名行动者。';
         return owner+'的旁白采用'+styles[sample.self]+(subject?'，行动主语“'+subject+'”指'+owner:'')+'。'+
             (ambiguous?'两人的原代词相同，开头点名'+owner+'，另一人称'+other+'。':'')+
             '引号内的“我”属于实际说话者，对方的举动须有现场依据。'+
+            (owner===character?addressGuide(sample.address,other):'')+
             (owner===character?'宿主预设和本轮明确的执笔与排版要求优先。':'');
     }
     return {pov:user?.self||'unknown',playerPovState:!completed?'awaiting-exchange':user?'detected':'no-narration',
         characterVoice:guide(character,player,actor,ambiguous?character:actor?.lead),
-        playerVoice:guide(player,character,user,playerSubject),playerSubject};
+        playerVoice:guide(player,character,user,playerSubject),playerSubject,playerAddress};
 }
 export function playerSamples(s,player,before=Infinity) {
     const samples=[];
@@ -574,6 +650,39 @@ export function sceneReferences(s,viewer,question='',before=Infinity) {
         .sort((a,b)=>s.lookup(b.source).index-s.lookup(a.source).index).map(note=>({note,score:1}));
     return references(s,viewer,question,before,priority);
 }
+
+export function relationEvidence(s,viewer,question,refs,player,character,before=Infinity) {
+    const relation=evidenceRelation(question);
+    if(!['recipient','holder','barrier'].includes(relation)) return [];
+    const opening=firstMeeting(question);
+    const first=opening?new Set(s.rows.slice(0,relation==='barrier'?1:3).map(r=>r.index)):null;
+    const object=requestedItem(question);
+    const fromPlayer=/我.{0,12}(?:把|将)|\bwho(?:m)? did I\b|\bI (?:handed|gave|passed)\b/iu.test(question);
+    const found=new Map();
+    for(const r of refs) {
+        if(first && !first.has(r.floor)) continue;
+        const row=s.rowAt(r.floor);
+        if(!row || row.index>=before || !r.quote || !Number.isInteger(r.start) || !row.text.startsWith(r.quote,r.start) ||
+            !sourceAllows(row,viewer,r.start,r.quote.length) || r.speaker || r.partialHearing ||
+            ['猜测','说者声称','当面转告'].includes(r.knowledge)) continue;
+        if(relation==='barrier') {
+            const noun=/窗|window/iu.test(question)?/窗|window/iu:/门|door|gate/iu;
+            if(r.kind==='地点' && noun.test(r.quote) && evidenceRelation(r.quote)==='barrier') found.set(spanKey(r),{r,score:1});
+            continue;
+        }
+        const known=s.entry?.(r.id)?.note?.known || [];
+        const transfer=r.holder?r:witnessedTransfers([row],[],[player,character,...known]).find(n=>
+            n.known.includes(viewer) && n.quoteStart>=r.start && n.quoteStart+n.quote.length<=r.start+r.quote.length);
+        if(!transfer || (fromPlayer && transfer.giver!==player)) continue;
+        const item=transfer.item||transfer.subject;
+        const score=itemMatch(item,object||question);
+        if(object && score===0) continue;
+        const match={...r,item,holder:transfer.holder,giver:transfer.giver};
+        found.set(spanKey(r),{r:match,score});
+    }
+    const hits=[...found.values()],best=Math.max(...hits.map(v=>v.score));
+    return hits.filter(v=>v.score===best).map(v=>v.r);
+}
 // Each consumer starts from the same current, witnessed state. A recalled
 // source outside the current exchange is supplied separately as history.
 export function currentScene(s,viewer,player,character,before=Infinity,question='',material,located) {
@@ -582,24 +691,32 @@ export function currentScene(s,viewer,player,character,before=Infinity,question=
     const immediate=(located??immediateScene(s,viewer,player,character,before,question)).filter(n=>floors.has(n.floor));
     const refs=(material||sceneReferences(s,viewer,question,before)).refs;
     const end=turns.at(-1)?.index,transfers=immediate.filter(r=>r.holder && r.floor===end);
+    const scene=s.sceneAt?.(viewer,before);
+    const positionRows=scene?.positions.filter(p=>p.status==='current').map(p=>({
+        floor:p.floor,author:s.lookup(p.source)?.name,start:p.start,kind:'地点',subject:p.subject,mode:'state',
+        knowledge:'直接见闻',quote:p.quote,spatial:p.note.spatial,statement:p.subject+' · '+p.place}))||[];
     const result=[];
-    for (const item of [...transfers,...refs,...immediate]) {
+    for (const item of [...positionRows,...transfers,...refs,...immediate]) {
         if (displacedByTransfer(s.entry?.(item.id)?.note,transfers,item.floor)) continue;
         if (item.historical || inward(item) || ['判断','意图','性格','喜好','原则','经历'].includes(item.kind)) continue;
         if (item.mode==='state' && item.id && !s.currentAt(item.id,viewer,before)) continue;
         if (!floors.has(item.floor) && item.mode!=='state') continue;
-        if (!result.some(n=>n.floor===item.floor && n.start===item.start && n.kind===item.kind)) result.push(item);
+        if (item.spatial?.type==='position' && scene && !scene.positions.some(p=>p.status==='current' &&
+            p.subject===item.subject && p.floor===item.floor && p.start===item.start)) continue;
+        if (!result.some(n=>n.floor===item.floor && n.start===item.start && n.kind===item.kind &&
+            (!item.spatial || n.subject===item.subject && n.spatial?.type===item.spatial.type))) result.push(item);
     }
     return result;
 }
 export async function candidateContext(c,s,_legacyDirector,direction='',world=[]) {
-    const fields=c.getCharacterCardFields?.()||{};
+    const fields=writingCardFields(c.getCharacterCardFields?.()||{},c.name1);
     const turns=exchangeRows(s.rows);
     const last=turns.at(-1);
     const prompt=[last?.user && last.name===c.name1?readerText(spokenInput(last.text,last.name,c.name1)):'',direction].filter(Boolean).join(' ');
     const found=sceneReferences(s,c.name1,prompt);
     const situation=characterSituation(s,c.name1,prompt,{other:c.name2,material:found,precise:focusedAnswer(prompt)||asksSource(prompt)||asksVerbatim(prompt)});
-    const view=currentScene(s,c.name1,c.name1,c.name2,Infinity,direction,found);
+    const located=immediateScene(s,c.name1,c.name1,c.name2,Infinity,prompt);
+    const view=currentScene(s,c.name1,c.name1,c.name2,Infinity,prompt,found,located);
     const transfers=view.filter(r=>r.holder && r.floor===last?.index);
     const refs=found.refs.filter(r=>!inward(r) && r.kind!=='判断' &&
         (asksPast(direction) || !displacedByTransfer(s.entry?.(r.id)?.note,transfers,r.floor))),partial=found.partial;
@@ -610,7 +727,7 @@ export async function candidateContext(c,s,_legacyDirector,direction='',world=[]
     const recent=refs.filter(r=>floors.has(r.floor)).sort((a,b)=>a.floor-b.floor).map(r=>r.floor);
     const afterFloors=turns.map(r=>r.index);
     const immediate=[...view,
-        ...immediateScene(s,c.name1,c.name1,c.name2,Infinity,direction).filter(r=>!afterFloors.includes(r.floor))];
+        ...located.filter(r=>!afterFloors.includes(r.floor))];
     for(const item of immediate.reverse()) {
         if(!refs.some(r=>r.floor===item.floor && r.start===item.start && r.quote===item.quote)) {
             refs.unshift(afterFloors.includes(item.floor)?item:{...item,historical:true});
@@ -664,18 +781,26 @@ export async function candidateContext(c,s,_legacyDirector,direction='',world=[]
         pair.splice(1,0,...requestedHistory);
     }
     refs.splice(0,refs.length,...new Set([...pair,...heads,...refs]));
+    const requested=relationEvidence(s,c.name1,prompt,refs,c.name1,c.name2);
+    if(requested.length) {
+        const keys=new Set(requested.map(spanKey));
+        refs.splice(0,refs.length,...requested,...refs.filter(r=>!keys.has(spanKey(r))));
+    }
     const query=[direction,...refs.slice(0,10).map(n=>n.quote||n.gist||n.statement)].filter(Boolean).join(' ').slice(0,4200);
     const travel=routeQuestion([direction,latestMaterial,prompt].join(' '));
-    const places=travel?currentTravel(s.spatialEvidence?.(c.name1,query,Infinity)||[],
-        immediateScene(s,c.name1,c.name1,c.name2,Infinity,direction)):[];
+    const roadQuestion=[direction,prompt,latestMaterial].filter(Boolean).join(' ');
+    const journey=live=>travelForTurn(live,c.name1,roadQuestion,Infinity,immediateScene(live,c.name1,c.name1,c.name2,Infinity,direction));
+    const {items:places,trip,evidence:routeProof=[]}=travel?journey(s):{items:[]};
     const cast=s.castEvidence?.(c.name1,query,Infinity,3)||[];
-    const trip=travel?itinerary(places,c.name1,[direction,prompt,latestMaterial].join(' ')):null;
     const books=typeof world==='function'?await world({viewer:c.name1,player:c.name1,character:c.name2,query}):world;
     const ranked=rankCandidateLore(books,query);
     const {inquiry}=situation;
     const thoughts=currentThoughts(s,c.name1);
     const expression=[situation.expression,...thoughts.map(n=>'第'+n.floor+'楼'+c.name1+'自己的心声：'+n.quote)].filter(Boolean).join('\n');
-    const current=refs.map(({id,...reference})=>{
+    // The current position has its own scoped entry and source floor. Repeating
+    // incidental first-person movement as a writing sample changes the voice.
+    const current=refs.filter(r=>r.spatial?.type!=='position' && !(r.kind!=='发言' && !asksPast(direction) &&
+        s.movementSpan?.(s.rowAt(r.floor),c.name1,r.start,r.quote?.length))).map(({id,...reference})=>{
         if (tracing && reference.kind==='事项' && reference.quote && id) {
             const {phase,topic}=s.entry(id).note;
             delete reference.statement;
@@ -683,27 +808,32 @@ export async function candidateContext(c,s,_legacyDirector,direction='',world=[]
         }
         return reference;
     });
-    const packet={...(inquiry?{inquiry}:{}),...(expression?{expression}:{}),exchangeTurns:turns.map(row=>({floor:row.index,author:row.name,role:row.user?'玩家':'角色'})),afterFloors,recent,current,partial,memory:[],player:c.name1,character:c.name2,actor:c.name1,
-        ...(travel?{travel:true,geography:places.slice(0,7).map(({id,statusId,...r})=>r),...(trip?{itinerary:trip}:{})}:{}),
+    const sceneLocation=writingLocation(s.sceneAt?.(c.name1));
+    const packet={...(sceneLocation?{sceneLocation}:{}),...(inquiry?{inquiry}:{}),...(expression?{expression}:{}),exchangeTurns:turns.map(row=>({floor:row.index,author:row.name,role:row.user?'玩家':'角色'})),afterFloors,recent,current,partial,memory:[],player:c.name1,character:c.name2,actor:c.name1,
+        ...(travel?{travel:true,geography:places.slice(0,7).map(routeForWriting),...(trip?{itinerary:trip}:{})}:{}),
         ...(cast.length?{scenePeople:cast.map(({id,source,...r})=>r)}:{}),
-        addressing:frame.playerVoice || undefined,playerWriting:{owner:c.name1,narration:frame.pov,...(frame.pov==='third' && frame.playerSubject ? {subject:frame.playerSubject} : {}),samples:playerSamples(s,c.name1)},persona:playerProfile(fields,c.name1,c.name2,query),
+        addressing:frame.playerVoice || undefined,playerWriting:{owner:c.name1,narration:frame.pov,...(frame.playerAddress?{address:frame.playerAddress}:{}),...(frame.pov==='third' && frame.playerSubject ? {subject:frame.playerSubject} : {}),samples:playerSamples(s,c.name1)},persona:playerProfile(fields,c.name1,c.name2,query),
         authorReference:{owner:c.name2,character:sharedCardFields(fields,c.name2),voice:'',
             setting:'',example:'',world:ranked},
         knowledge:'只从本视角证据采用旧事。沿用玩家自己的口吻，根据其可见的关系和态度变化接话。角色卡口吻属于该角色。'+[sharingGuidance([],found.refs),accountGuidance(prompt)].filter(Boolean).join(' ')};
+    const sceneRevision=JSON.stringify(sceneLocation);
     const fitted=await fitCandidate(c,packet,tracing);
     // Keep the evidence fence off the wire. A background commit is harmless
     // unless it closes a selected state or restricts one of these excerpts.
     const selected=refs.filter(r=>r.id && fitted.current.some(n=>n.floor===r.floor && n.start===r.start && n.kind===r.kind));
     const transient=immediate.filter(r=>!r.id && fitted.current.some(n=>n.floor===r.floor && n.start===r.start && n.quote===r.quote));
-    const extra=[...places.filter(r=>fitted.geography?.some(n=>n.floor===r.floor && n.quote===r.quote)),...cast.filter(r=>fitted.scenePeople?.some(n=>n.floor===r.floor && n.quote===r.quote))];
+    const extra=[...new Set([...(fitted.itinerary?routeProof:[]),...places.filter(r=>fitted.geography?.some(n=>n.floor===r.floor && n.quote===r.quote))]),...cast.filter(r=>fitted.scenePeople?.some(n=>n.floor===r.floor && n.quote===r.quote))];
     Object.defineProperty(fitted,'traceRows',{value:[...extra,...selected,...(fitted.expression?thoughts:[]),...transient.map(r=>fitted.current.find(n=>n.floor===r.floor && n.start===r.start && n.quote===r.quote)),
         ...fitted.playerWriting.samples.map(n=>({floor:n.floor,quote:n.text,reason:'玩家已发送的文风样本'}))]});
     Object.defineProperty(fitted,'stillVisible',{value:live=>{
-        if (extra.some(r=>(r.id && !live.visible(r.id,c.name1)) || (r.statusId && !live.visible(r.statusId,c.name1)))) return false;
-        if (fitted.geography?.length && live.revision!==s.revision) {
-            const now=currentTravel(live.spatialEvidence?.(c.name1,query,Infinity)||[],immediateScene(live,c.name1,c.name1,c.name2,Infinity,direction));
-            if (fitted.geography.some(a=>!now.some(b=>a.floor===b.floor && a.subject===b.subject && a.quote===b.quote &&
-                a.status===b.status && a.access===b.access && a.statusQuote===b.statusQuote))) return false;
+        if (live.revision!==s.revision &&
+            sceneRevision!==JSON.stringify(writingLocation(live.sceneAt?.(c.name1)))) return false;
+        if (extra.some(r=>(r.id && s.entry?.(r.id) && !live.visible(r.id,c.name1)) || (r.statusId && s.entry?.(r.statusId) && !live.visible(r.statusId,c.name1)))) return false;
+        if ((fitted.geography?.length || fitted.itinerary) && live.revision!==s.revision) {
+            const result=journey(live),now=result.items;
+            if (fitted.itinerary && JSON.stringify(fitted.itinerary)!==JSON.stringify(result.trip)) return false;
+            const updated=new Set(now.map(r=>JSON.stringify(routeForWriting(r))));
+            if (fitted.geography?.some(a=>!updated.has(JSON.stringify(a)))) return false;
         }
         if(selected.some(r=>!live.visible(r.id,c.name1) || (r.mode==='state' && !r.historical && !live.currentAt(r.id,c.name1,Infinity)))) return false;
         const now=immediateScene(live,c.name1,c.name1,c.name2,Infinity,direction);
@@ -738,7 +868,13 @@ async function fitCandidate(c,packet,tracing=false) {
                 }
             } catch { /* The byte ceiling also works offline. */ }
         }
-        if (ref.example) ref.example='';
+        const local=packet.sceneLocation?.surroundings,familiar=packet.sceneLocation?.familiar;
+        if (familiar && (familiar.routes.length>2 || familiar.places.length>3)) {
+            if (familiar.places.length>3) familiar.places.pop();else familiar.routes.pop();
+            packet.partial=true;
+        } else if (local && local.exits.length+local.objects.length>10) {
+            (local.exits.length>local.objects.length?local.exits:local.objects).pop();packet.partial=true;
+        } else if (ref.example) ref.example='';
         else if (ref.world.some(w=>w.text?.length>240)) {
             const largest=ref.world.reduce((a,b)=>a.text.length>b.text.length?a:b);
             largest.text=excerpt(largest.text,Math.ceil(largest.text.length/2));
@@ -753,7 +889,7 @@ async function fitCandidate(c,packet,tracing=false) {
             ref.world[0].text=excerpt(ref.world[0].text,80);packet.partial=true;
         } else if (tracing && packet.scenePeople?.length) {delete packet.scenePeople;packet.partial=true;}
         else if (packet.scenePeople?.length>1) {packet.scenePeople.pop();packet.partial=true;}
-        else if (packet.geography?.length>3) {packet.geography.pop();delete packet.itinerary;packet.partial=true;}
+        else if (packet.geography?.length>3) {packet.geography.pop();packet.partial=true;}
         else if (packet.current.length>2) {
             packet.partial=true;
             packet.current.pop();
@@ -764,7 +900,7 @@ async function fitCandidate(c,packet,tracing=false) {
         else if (packet.playerWriting.samples.length) packet.playerWriting.samples.pop();
         else if (ref.voice) ref.voice='';
         else if (packet.scenePeople?.length) {delete packet.scenePeople;packet.partial=true;}
-        else if (packet.geography?.length>1) {packet.geography.pop();delete packet.itinerary;packet.partial=true;}
+        else if (packet.geography?.length>1) {packet.geography.pop();packet.partial=true;}
         else if (packet.current.some(n=>n.kind==='发言' && n.quote && (n.statement || n.value))) {
             // The draft and review transmit a witnessed utterance just once.
             // Fit the same content here before dropping either side of the pair.
@@ -772,7 +908,10 @@ async function fitCandidate(c,packet,tracing=false) {
         }
         else if (packet.knowledge) {delete packet.knowledge;packet.partial=true;}
         else if (packet.addressing && packet.playerWriting?.narration) {delete packet.addressing;packet.partial=true;}
-        else if (packet.current.length) {packet.current.pop();packet.recent=packet.recent.filter(f=>packet.current.some(r=>r.floor===f));packet.partial=true;}
+        else if (familiar) {delete packet.sceneLocation.familiar;packet.partial=true;}
+        else if (local && (local.exits.length>1 || local.objects.length>1)) {
+            (local.exits.length>local.objects.length?local.exits:local.objects).pop();packet.partial=true;
+        } else if (packet.current.length) {packet.current.pop();packet.recent=packet.recent.filter(f=>packet.current.some(r=>r.floor===f));packet.partial=true;}
         else if (packet.persona || ref.character || ref.setting) {packet.persona='';ref.character='';ref.setting='';packet.partial=true;}
         else if (packet.geography?.length) {delete packet.geography;delete packet.itinerary;packet.partial=true;}
         else throw Error('当前上下文预算过小，放不下候选的基本视角材料。');

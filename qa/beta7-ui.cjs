@@ -62,7 +62,7 @@ module.exports=async function({page,frame,result,outputDir}) {
     await setOpen(true);await $('#tw-pov-note').waitFor();
     assert.match(await $('#tw-pov-note').innerText(),/开场就能/);
     await $('#tw-settings-entry').click();assert.equal(await $('#tw-preset-scope').count(),0);
-    await $('#tw-timing summary').click();
+    await $('#tw-timing > summary').click();
     assert.match(await $('#tw-batch-receipt').innerText(),/尚未生成/);
     await $('#tw-settings-back').click();
     await $('#tw-generate').click();await gate();

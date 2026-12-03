@@ -3,11 +3,22 @@
 const terminal=new Set(['拒绝','结果','撤回','兑现','失效','完成','拒绝改期']);
 const phases=new Set(['请求','答应','许可','拒绝','执行','结果','改口','撤回','兑现','失效',
     '改期请求','改期','拒绝改期','部分履行','完成','再次发起','补充条件','待办']);
-const aliases={承诺:'答应',履行中:'执行',部分完成:'部分履行',已完成:'完成',重新发起:'再次发起'};
+const aliases={承诺:'答应',履行中:'执行',部分完成:'部分履行',已完成:'完成',已取消:'撤回',取消:'撤回',重新发起:'再次发起',
+    requested:'请求',proposed:'请求',agreed:'答应',accepted:'答应',confirmed:'答应',permitted:'许可',declined:'拒绝',
+    'in progress':'执行',fulfilled:'兑现',completed:'完成',cancelled:'撤回',canceled:'撤回',withdrawn:'撤回',expired:'失效',
+    'reschedule requested':'改期请求',rescheduled:'改期','reschedule declined':'拒绝改期','partly fulfilled':'部分履行'};
+export const obligationPhase=phase=>aliases[String(phase||'').toLowerCase()] || phase;
 export function isOpenObligation(n) {
-    return n.kind==='事项' && phases.has(n.phase) && !terminal.has(n.phase);
+    const phase=obligationPhase(n.phase);
+    return n.kind==='事项' && phases.has(phase) && !terminal.has(phase);
 }
-export const proposedChange=n=>n.phase==='改期请求' || n.phase==='拒绝改期';
+export function isActionableNote(n) {
+    if (!n || n.current===false || n.withdrawn || ['end','correction'].includes(n.mode)) return false;
+    if (n.kind==='事项') return isOpenObligation(n);
+    if (terminal.has(obligationPhase(n.phase))) return false;
+    return ['意图','约定','职责','抉择'].includes(n.kind) && n.mode==='state';
+}
+export const proposedChange=n=>['改期请求','拒绝改期'].includes(obligationPhase(n.phase));
 export function legacyAgreement(n) {
     return n.kind==='约定' && n.mode==='state' && n.subject && n.target && (n.topic||n.slot);
 }
@@ -60,7 +71,7 @@ const unfinished=/(?:尚未|还没|没有|未能|不能|无法|还未|没)(?:全
 const due=/明早|明晚|今晚|今早|后天|明天|下周[一二三四五六日]|周[一二三四五六日]|tomorrow morning|tonight/giu;
 
 export function linkObligation(draft,earlier,priorId) {
-    let phase=aliases[draft.phase]||draft.phase;
+    let phase=obligationPhase(draft.phase);
     if (!phases.has(phase)) throw Error('事项阶段无效');
     const quote=draft.quote;
     const matches=earlier.map(asObligation).filter(n=>n.kind==='事项' && n.topic && sameParties(draft,n));

@@ -67,7 +67,7 @@ module.exports=async function({page,frame,result,outputDir}) {
     await $('#send_textarea').fill(mobile?'My draft':'我的原稿');
     const setLang=async lang=>{
         await $('#tw-settings-entry').click();await $('#tw-language').selectOption(lang);await $('#tw-version').waitFor();
-        assert.equal(await $('#tw-version').innerText(),'叙笺 · Storyleaf v1.1');
+        assert.equal(await $('#tw-version').innerText(), (await frame.evaluate(async()=> (await (await fetch('/scripts/extensions/third-party/Storyleaf/manifest.json')).json()).display_name)));
         if(lang!=='auto') assert.equal(await rootLang(),lang==='zh'?'zh-CN':'en');
         await $('#tw-settings-back').click();
     };
@@ -77,7 +77,7 @@ module.exports=async function({page,frame,result,outputDir}) {
     assert.deepEqual(preference,['en','2','context']);
     assert.equal(await $('#send_textarea').inputValue(),mobile?'My draft':'我的原稿');
     assert.equal(await $('#tw-card-status').innerText(),'Drafts ready: 2');
-    await $('#tw-settings-entry').click();await $('#tw-timing summary').click();
+    await $('#tw-settings-entry').click();await $('#tw-timing > summary').click();
     const labels=await $('#tw-batch-receipt').innerText();assert.match(labels,/First draft ready/);assert.match(labels,/Complete/);
     assert.doesNotMatch(await $('#tw-timing').innerText(),/[\u4e00-\u9fa5]/);
     await $('#tw-settings-back').click();await $('#tw-cue-entry').click();
@@ -90,10 +90,10 @@ module.exports=async function({page,frame,result,outputDir}) {
     if(mobile) {
         await $('#send_textarea').fill('');
         const a=await root.boundingBox(),b=await $('#send_form').boundingBox();
-        await page.screenshot({path:path.join(outputDir,'storyleaf-1.1-en.png'),clip:{x:Math.ceil(a.x),y:Math.ceil(a.y),width:Math.floor(a.width),height:Math.floor(b.y+b.height-a.y)}});
+        await page.screenshot({path:path.join(outputDir,'storyleaf-1.2-en.png'),clip:{x:Math.ceil(a.x),y:Math.ceil(a.y),width:Math.floor(a.width),height:Math.floor(b.y+b.height-a.y)}});
     }
     await $('#tw-memory-entry').click();
-    assert.deepEqual(await $('#tw-sections button').allTextContents(),['Scene','People','Places & routes','Plans & dates']);
+    assert.deepEqual(await $('#tw-sections button').allTextContents(),['Scene','People','Map','Plans & dates']);
     for(const section of ['人物','约定与日程','地点与路线']){
         await $('#tw-sections [data-group="'+section+'"]').click();
         if(section==='人物') assert.equal(await $('#tw-view').inputValue(),'人物档案');
@@ -101,12 +101,12 @@ module.exports=async function({page,frame,result,outputDir}) {
     const spatial=$('#tw-records details').filter({hasText:f.notes[1].subject}).first();
     await spatial.locator('summary').click();assert.match(await spatial.innerText(),/Message 2/);
     assert.equal(await spatial.locator('blockquote').innerText(),f.notes[1].quote);
-    assert.equal(await $('#tw-view-title').innerText(),'Places & routes');
+    assert.equal(await $('#tw-view-title').innerText(),'Map');
     await $('#tw-maintain').click();assert.equal(await $('#tw-view').inputValue(),'维护');
     assert.equal(await $('#tw-view-title').innerText(),'Memory maintenance');
-    await $('#tw-maintain').click();assert.equal(await $('#tw-view-title').innerText(),'Places & routes');
+    await $('#tw-maintain').click();assert.equal(await $('#tw-view-title').innerText(),'Map');
     await $('#tw-back').click();await setLang('zh');await $('#tw-memory-entry').click();
-    assert.equal(await $('#tw-view-title').innerText(),'地点与路线');
+    assert.equal(await $('#tw-view-title').innerText(),'地图');
     assert.equal(await $('#tw-records details').filter({hasText:f.notes[1].subject}).count(),1);
     const cnRoute=$('#tw-records details').filter({hasText:f.notes[1].subject}).first();
     if(!await cnRoute.evaluate(d=>d.open))await cnRoute.locator('summary').click();
@@ -118,7 +118,7 @@ module.exports=async function({page,frame,result,outputDir}) {
         });
         await frame.waitForFunction(()=>document.querySelector('#tw-memory').dataset.tone==='light');
         await $('#toast-container .toast:visible').first().waitFor({state:'hidden',timeout:12000});
-        await $('#tw-memory').screenshot({path:path.join(outputDir,'storyleaf-1.1-zh.png')});
+        await $('#tw-memory').screenshot({path:path.join(outputDir,'storyleaf-1.2-zh.png')});
     }
     await cnRoute.getByRole('button',{name:'第 2 楼',exact:true}).click();await $('#tw-memory').waitFor({state:'hidden'});
     assert.ok((await $('#chat .mes[mesid="2"] .mes_text').innerText()).includes(f.notes[1].quote));

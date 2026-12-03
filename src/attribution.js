@@ -4,6 +4,27 @@ import {requestsPlayerReply} from './voice.js';
 const escaped=name=>name.replace(/[.*+?^${}()|[\]\\]/gu,'\\$&');
 const quoted=/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu;
 const clause=/[。！？；.!?\n]/u;
+const remoteRanges=new WeakMap();
+// The 对 in 对讲机 names a device. The addressee of a transmitted utterance
+// comes from the actual vocative or the person called, just as on a phone.
+export function remoteSpeech(row) {
+    if (remoteRanges.has(row)) return remoteRanges.get(row);
+    const out=[];
+    for (const match of row.text.matchAll(quoted)) {
+        const prefix=row.text.slice(0,match.index).split(/[。！？.!?；;\n”」』"]/u).at(-1).trim();
+        if (!prefix || prefix.length>180 || !/对讲机|无线电|手机|电话|通话器|通讯器|\b(?:radio|walkie[ -]talkie|phone|intercom)\b/iu.test(prefix) ||
+            /听说|回忆|想象|如果|假如|打算|转述|听见|录音|remember|heard that|imagine|if |recording/iu.test(prefix)) continue;
+        const speaker=/^(我|I\b)/iu.test(prefix)?row.name:prefix.startsWith(row.name)?row.name:'';
+        if (!speaker || !/(?:问|说|道|喊|呼叫|呼唤|答|回应|开口)[^。！？]{0,30}[：:,，]?\s*$|\b(?:ask(?:s|ed)?|sa(?:id|ys?)|call(?:ed|s)?|radio(?:s|ed)?|tell(?:s)?|told|repl(?:y|ies|ied)|speak(?:s)?|spoke)\b/iu.test(prefix)) continue;
+        const quote=match[0].slice(1,-1),start=match.index+1;
+        const before=/[向给对](?!讲机)([\p{L}’'-]{1,25}?)(?:发问|问道?|说道?|喊道?|呼叫|答道?)[：:,，]?\s*$|给([\p{L}’'-]{1,24}?)打(?:了)?电话[^，,。！？]{0,8}$|\b(?:ask(?:ed|s)?|calls?|tells?|told|radio(?:ed|s)?|to)\s+([A-Z][\p{L}’'-]+)(?:\s+(?:over|on|by|using|through)\b.*)?[,:\s]*$/u.exec(prefix);
+        const vocative=/^(?:(?:hey|hi|hello)\s+)?([\p{L}’'-]{1,24})\s*[,，:：]/iu.exec(quote)?.[1];
+        const target=before?.slice(1).find(Boolean)||vocative||'';
+        if (!target || /^(我|你|嗯|喂|好|那个|I|you|yes|well|hello|hey|okay|so)$/iu.test(target)) continue;
+        out.push({speaker,target,quote,start,channel:prefix.match(/对讲机|无线电|手机|电话|通话器|通讯器|\b(?:radio|walkie[ -]talkie|phone|intercom)\b/iu)[0]});
+    }
+    remoteRanges.set(row,out);return out;
+}
 // Handle a directly addressed line without inferring its audience from the
 // two host roles. Reported, conditional and nested speech stays with the reader.
 function englishSpeech(row) {
@@ -14,11 +35,28 @@ function englishSpeech(row) {
         if ((before.match(/"/gu)?.length||0)%2 || (before.match(/“/gu)?.length||0)>(before.match(/”/gu)?.length||0)) continue;
         if (['He','She','They','You','We','Someone'].includes(m[1]) || ['I','You','Someone','Him','Her','Them'].includes(m[2])) continue;
         const quote=m[3]||m[4];
-        result.push({speaker:m[1]==='I'?row.name:m[1],target:m[2],quote,start:m.index+m[0].lastIndexOf(quote)});
+        result.push({speaker:m[1]==='I'?row.name:m[1],target:m[2],quote,start:m.index+m[0].lastIndexOf(quote),
+            private:/whisper|only to/iu.test(m[0].slice(0,m[0].indexOf(quote)))});
     }
     return result;
 }
 const namedConversation=/(?:^|(?<=[。！？；\n])|(?<=[。！？；][”」』]))\s*([\p{Script=Han}〔〕]{2,10}?)(?:又|接着|随后|只|单独)?(?:贴(?:在|着)([\p{Script=Han}〔〕]{2,10}?)耳(?:边|畔)|对([\p{Script=Han}〔〕、]{2,24}?))(?:低声|轻声|小声)?(?:说(?:道)?|耳语|道|答道)[:：，,]?\s*“([^”]+)”/gu;
+
+// A displayed inscription or direction has an explicit audience. Keep the
+// entire act and its wording together; the quotation need not be spoken.
+export function shownMaterial(row) {
+    const out=[];
+    if(!row.text.includes('当面')) return out;
+    const quotedRanges=[...row.text.matchAll(quoted)];
+    const pattern=/(?:^|(?<=[。！？；\n]))([\p{Script=Han}]{1,6}?)当面(?:指给|拿给|展示给)([\p{Script=Han}]{1,6}?)看[：:]\s*(“[^”\n]{1,200}”|「[^」\n]{1,200}」)/gu;
+    for(const m of row.text.matchAll(pattern)) {
+        if(quotedRanges.some(q=>q.index<m.index && m.index<q.index+q[0].length) ||
+            /若|如|假|听|据|曾|想|没|未|别|有人|某人|[他她你]/u.test(m[1]+m[2])) continue;
+        const known=[m[1],m[2]].map(n=>n==='我'?row.name:n);
+        out.push({start:m.index,quote:m[0],subject:known[0],known});
+    }
+    return out;
+}
 
 // An unindexed player turn can still supply the player's own words. Keep
 // only a complete standalone line, or a quotation explicitly spoken by the
@@ -78,12 +116,16 @@ export function thoughtSpans(row) {
         const quote=m[2]||m[3];
         found.push({quote,start:m.index+m[0].lastIndexOf(quote),known:[m[1]==='I'?row.name:m[1]],inner:true});
     }
+    for (const m of row.text.matchAll(/(?:^|(?<=[.!?\n]))\s*([\p{Lu}][\p{L}’'-]*)\s+(?:thought(?: to (?:herself|himself|themselves))?|silently wondered)[,:]\s*([^\s“"'\n][^\n]*)/gu)) {
+        found.push({quote:m[2],start:m.index+m[0].lastIndexOf(m[2]),known:[m[1]==='I'?row.name:m[1]],inner:true});
+    }
     selfThoughts.set(row,found);return found;
 }
 const accessCache=new WeakMap();
 export function accessSpans(row) {
     if (accessCache.has(row)) return accessCache.get(row);
-    const spans=[...thoughtSpans(row),...englishSpeech(row).map(s=>({start:s.start,quote:s.quote,known:[s.speaker,s.target]}))];
+    const remote=remoteSpeech(row);
+    const spans=[...thoughtSpans(row),...shownMaterial(row),...[...englishSpeech(row),...remote].map(s=>({start:s.start,quote:s.quote,known:[s.speaker,s.target]}))];
     // Without closing quotation marks a private audience can confidently be
     // identified, but the exact end of the speech cannot. Withhold this
     // paragraph from outsiders; another explicit paragraph is independent.
@@ -92,9 +134,13 @@ export function accessSpans(row) {
         const known=[m[1]==='我'?row.name:m[1],...m[2].split('、')];
         spans.push({start:m.index+m[0].lastIndexOf(m[3]),quote:m[3],known});
     }
+    const englishPrivate=/(?:^|(?<=[.!?\n]))\s*([\p{Lu}][\p{L}’'-]*)\s+(?:whispered|whispers|said only|spoke privately)\s+(?:only\s+)?to\s+([\p{Lu}][\p{L}’'-]*)\s*[,:]\s*([^\s“"'\n][^\n]*)/gu;
+    for(const m of row.text.matchAll(englishPrivate)) spans.push({start:m.index+m[0].lastIndexOf(m[3]),quote:m[3],
+        known:[m[1]==='I'?row.name:m[1],m[2]]});
     for (const match of row.text.matchAll(quoted)) {
         const quote=match[0].slice(1,-1),start=match.index+1;
         const prefix=row.text.slice(0,match.index).split(/[。！？；\n”」』]/u).at(-1).trim();
+        if (remote.some(r=>r.start===start) || /对讲机/u.test(prefix) && !/(?:对|向)(?!讲机)[\p{L}]{1,20}(?:说|问|喊|答)[：:]$/u.test(prefix)) continue;
         const listener=/(?:^|[，,])([\p{L}〔〕]{1,16}?)只(?:听见|听清|听到)(?:了)?(?:前半句|后半句|半句|几个字)?[：:，,\s]*$/u.exec(prefix);
         if (listener) {spans.push({start,quote,known:[listener[1]==='我'?row.name:listener[1]],fragment:true});continue;}
         const direct=/(?:^|[，,])([\p{L}〔〕]{1,16}?)(?:又|接着|随后|只|单独|私下|悄悄)?(?:对|向|贴着|贴在)([\p{L}〔〕、]{1,24}?)(?:耳边|耳畔)?(?:低声|轻声|小声|悄声)?(?:说(?:道)?|耳语|道|答道|问(?:道)?)[：:，,\s]*$/u.exec(prefix);
@@ -123,6 +169,7 @@ export function sourceAllows(row,viewer,start,length) {
     return !accessSpans(row).some(n=>start<n.start+n.quote.length && n.start<end && !n.known.includes(viewer));
 }
 export function needsSceneRead(text) {
+    if (/当面(?:指给|拿给|展示给)/u.test(text)) return true;
     return /只对|只向|贴.{0,16}耳|耳语|私语|私下|只听|没听|听不清|压低声音|低声对|悄声|心想|暗想|独白|心声|内心|心底|心中|默念|作者私密|(?:对|向)[^。！？\n]{1,20}(?:说|说道|道|问)[：:]|\b(?:whisper(?:s|ed)?|told|tells|said to|says to|thought|silently wondered)\b/iu.test(text);
 }
 
@@ -218,7 +265,7 @@ export function literalSpeech(sources) {
                 quote,quoteStart,value:speaker+'对'+target+'说：'+quote,condition,source:source.id,
                 knowledge:'当面转告',dependsOn:[]});
         }
-        for (const s of englishSpeech(source)) add(s.speaker,s.target,s.quote,s.start,'当面');
+        for (const s of englishSpeech(source)) add(s.speaker,s.target,s.quote,s.start,s.private?'私下':'当面');
         for (const match of source.text.matchAll(namedConversation)) {
             const [,speaker,whisperTo,toldTo,quote]=match;
             const unproven=/^(?:有人|一人|某人|众人|其他人|那个|一个|[他她]|曾|若|假|如|倘|想|打算|据说|听说|未|没|不|只要|记得|应该|仿佛)/u;
@@ -227,7 +274,8 @@ export function literalSpeech(sources) {
             // prior event. It cannot establish a new audience on this floor.
             const prefix=source.text.slice(0,match.index);
             if ((prefix.match(/“/gu)?.length||0)>(prefix.match(/”/gu)?.length||0)) continue;
-            add(speaker,whisperTo||toldTo,quote,match.index+match[0].lastIndexOf(quote),whisperTo?'贴耳':'当面');
+            const privateSpeech=/只对|单独|私下|耳语/u.test(match[0].slice(0,match[0].indexOf(quote)));
+            add(speaker,whisperTo||toldTo,quote,match.index+match[0].lastIndexOf(quote),whisperTo?'贴耳':privateSpeech?'私下':'当面');
         }
         const asker=sources[sources.indexOf(source)-1];
         if (!source.user && asker?.user && asker.name && source.name && asker.name!==source.name &&
