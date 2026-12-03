@@ -1,0 +1,72 @@
+name: One-shot Storyleaf v1.2 release
+on:
+  push:
+    branches:
+      - 'release/storyleaf-v1.2-draft-537f34a6f1c37aa2'
+      - 'release/storyleaf-v1.2-promote-537f34a6f1c37aa2'
+    paths:
+      - 'release-job/DRAFT.json'
+      - 'release-job/PROMOTE.json'
+permissions: {}
+concurrency:
+  group: storyleaf-reviewed-v12-537f34a6f1c37aa2
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'wu702/Storyleaf' && github.event.deleted == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TRANSPORT: '537f34a6f1c37aa2a3ffe1c520b0feff793c881d72b7d1b096d252ac960386f4'
+      EVENT_BEFORE: ${{ github.event.before }}
+    steps:
+      - name: Read only the reviewed branch and check the explicit trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin https://github.com/wu702/Storyleaf.git
+          git fetch -q --no-tags --depth=2 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          case "$GITHUB_REF_NAME" in
+            release/storyleaf-v1.2-draft-537f34a6f1c37aa2) phase=draft ;;
+            release/storyleaf-v1.2-promote-537f34a6f1c37aa2) phase=promote ;;
+            *) exit 1 ;;
+          esac
+          marker="release-job/${phase^^}.json"
+          test -f "$marker"
+          if [[ "$EVENT_BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+            [[ "$EVENT_BEFORE" =~ ^[0-9a-f]{40}$ ]]
+            git fetch -q --no-tags --depth=1 origin "$EVENT_BEFORE"
+            git diff --name-only "$EVENT_BEFORE" "$GITHUB_SHA" -- "$marker" | grep -Fxq "$marker"
+          fi
+          printf 'PHASE=%s\n' "$phase" >> "$GITHUB_ENV"
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib
+          p=pathlib.Path('release-job')
+          raw=(p/'transport.json').read_bytes()
+          if hashlib.sha256(raw).hexdigest()!=os.environ['TRANSPORT']: raise SystemExit('Unapproved transport')
+          plan=json.loads(raw)
+          allowed={'release_kit.py','github_release.py','release_steps.py','publish.py','handoff.py'}
+          if set(plan['scripts'])!=allowed: raise SystemExit('Unexpected operator')
+          entries=allowed|{'kit','bundles','transport.json','DRAFT.json','PROMOTE.json'}
+          if any(v.name not in entries for v in p.iterdir()): raise SystemExit('Unexpected transport file')
+          if any(v.is_symlink() for v in p.rglob('*')): raise SystemExit('Symlinks are not allowed in the release job')
+          for name in allowed:
+              if hashlib.sha256((p/name).read_bytes()).hexdigest()!=plan['scripts'][name]: raise SystemExit('Operator mismatch')
+          PY
+      - name: Apply only the approved phase and verify readback
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I -B -c "import pathlib,runpy,sys; sys.path.append(str(pathlib.Path('release-job').resolve())); runpy.run_path('release-job/handoff.py',run_name='__main__')" actions --transport "$TRANSPORT" --phase "$PHASE" > "$RUNNER_TEMP/storyleaf-receipt.json"
+          cat "$RUNNER_TEMP/storyleaf-receipt.json"
+          {
+            echo '### Storyleaf release readback'
+            echo '~~~json'
+            cat "$RUNNER_TEMP/storyleaf-receipt.json"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
