@@ -1,5 +1,11 @@
 # 版本变更
 
+## v1.1 · 2026-12-03
+
+公开版从 v1.1.0 统一编号为 v1.1。扩展显示名、安装包、下载链接和版本检查均使用 1.1。原发布条目与测试版编号保留如下。
+
+The public release originally numbered v1.1.0 now uses v1.1 across the extension, downloads and version checks.
+
 ## v1.1.0 · 2026-12-02
 
 - 新增中英文界面、人物简档和地点与路线；现场、人物、地点、日程均可回查楼层依据。

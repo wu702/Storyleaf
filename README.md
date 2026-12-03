@@ -1,6 +1,6 @@
 # 叙笺 · Storyleaf
 
-[English](README.en.md) · [下载 v1.1.0](https://github.com/wu702/Storyleaf/releases/tag/v1.1.0) · [安装与首次使用](INSTALL.md)
+[English](README.en.md) · [下载 v1.1](https://github.com/wu702/Storyleaf/releases/tag/v1.1) · [安装与首次使用](INSTALL.md)
 
 叙笺是 SillyTavern 和 TauriTavern 的单聊扩展。故事停在渡口，不知道下一句怎么接时，打开「拟回复」，选一张玩家草稿，改成自己的话再发送。过几天写回这处渡口，还能在「记忆」里查上次见过谁、哪条路走得通，以及这些事来自哪一楼。
 

@@ -1,8 +1,10 @@
-# 叙笺 · Storyleaf v1.1.0
+# 叙笺 · Storyleaf v1.1
 
-[Download / 下载](https://github.com/wu702/Storyleaf/releases/tag/v1.1.0) · [中文上手](INSTALL.md) · [English setup](INSTALL.en.md)
+[Download / 下载](https://github.com/wu702/Storyleaf/releases/tag/v1.1) · [中文上手](INSTALL.md) · [English setup](INSTALL.en.md)
 
 ## 简体中文
+
+2026 年 12 月 2 日发布的 v1.1.0 现使用版本号 **1.1**。扩展管理器和下载文件使用新编号。已经安装 v1.1.0 的读者可继续使用现有版本。
 
 在受管单聊手写玩家楼，使用酒馆原发送键时，叙笺同样会把与本轮相关、角色可知的记忆带入普通角色正文请求。可直接继续对话，拟回复按需打开。[正文实测例子](README.md)
 
@@ -13,6 +15,8 @@
 - 单聊里支持多人同场。候选、角色正文、审卡、记事分别取材；人物可以改变原本的习惯。地点、人物与推测仍可能记错，可从记录查看引文。
 
 ## English
+
+The December 2, 2026 release originally carried version v1.1.0. The extension manager and downloads now show **1.1**. Existing v1.1.0 installations can stay in use.
 
 When you type a player turn yourself and use the original Send button, Storyleaf also supplies relevant, viewpoint-specific memory to the host's normal character reply. Draft suggestions are optional. [Example from a real-model test](README.en.md#character-replies-remember-your-own-typed-turns-too)
 

@@ -67,7 +67,7 @@ module.exports=async function({page,frame,result,outputDir}) {
     await $('#send_textarea').fill(mobile?'My draft':'我的原稿');
     const setLang=async lang=>{
         await $('#tw-settings-entry').click();await $('#tw-language').selectOption(lang);await $('#tw-version').waitFor();
-        assert.equal(await $('#tw-version').innerText(),'叙笺 · Storyleaf v1.1.0');
+        assert.equal(await $('#tw-version').innerText(),'叙笺 · Storyleaf v1.1');
         if(lang!=='auto') assert.equal(await rootLang(),lang==='zh'?'zh-CN':'en');
         await $('#tw-settings-back').click();
     };

@@ -1,4 +1,4 @@
-# 验收与复现 · Testing v1.1.0
+# 验收与复现 · Testing v1.1
 
 ## Offline regression
 

@@ -1,6 +1,6 @@
 # Storyleaf · 叙笺
 
-[简体中文](README.md) · [Download v1.1.0](https://github.com/wu702/Storyleaf/releases/tag/v1.1.0) · [Installation and first use](INSTALL.en.md)
+[简体中文](README.md) · [Download v1.1](https://github.com/wu702/Storyleaf/releases/tag/v1.1) · [Installation and first use](INSTALL.en.md)
 
 Storyleaf helps you write your side of a one-to-one SillyTavern or TauriTavern story. When a scene stalls, draft a few possible replies, edit one in the original composer and send it in your own words. When you return to a place later, you can look up who you met, which way you went and the message that established it.
 
